@@ -1,0 +1,123 @@
+package works.resolve.key.net
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class KeyClientPostTest {
+
+    private val server = MockWebServer()
+    private lateinit var client: KeyClient
+
+    @BeforeTest
+    fun start() {
+        server.start()
+        client = KeyClient(server.url("/").toString())
+    }
+
+    @AfterTest
+    fun stop() {
+        server.shutdown()
+    }
+
+    @Test
+    fun `run posts the prompt and answers the task id`() {
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"task": 12}"""))
+
+        val task = runBlocking { client.run("fix the login bug", "/home/johan/Projects/key") }
+
+        assertEquals(12L, task)
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/api/run", request.path)
+        assertEquals(
+            """{"prompt":"fix the login bug","cwd":"/home/johan/Projects/key"}""",
+            request.body.readUtf8(),
+        )
+    }
+
+    @Test
+    fun `message posts the prompt to the conversation`() {
+        server.enqueue(MockResponse().setResponseCode(202))
+
+        runBlocking { client.message(7, "and another thing") }
+
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/api/conversations/7/messages", request.path)
+        assertEquals("""{"prompt":"and another thing"}""", request.body.readUtf8())
+    }
+
+    @Test
+    fun `abort posts to the conversation with no body`() {
+        server.enqueue(MockResponse().setResponseCode(202))
+
+        runBlocking { client.abort(9) }
+
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/api/conversations/9/abort", request.path)
+        assertEquals("", request.body.readUtf8())
+    }
+
+    @Test
+    fun `a refused answer fails with the host's own body`() {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("task queue exploded"))
+
+        val error = assertFailsWith<KeyClientException> {
+            runBlocking { client.run("prompt", "/tmp") }
+        }
+
+        assertTrue("500" in error.message!!)
+        assertTrue("task queue exploded" in error.message!!)
+    }
+
+    @Test
+    fun `a 4xx answer fails the same way`() {
+        server.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
+
+        val error = assertFailsWith<KeyClientException> {
+            runBlocking { client.message(3, "prompt") }
+        }
+
+        assertTrue("404" in error.message!!)
+    }
+
+    @Test
+    fun `a host that will not connect fails as its own exception`() {
+        val unreachable = KeyClient("http://127.0.0.1:1")
+
+        val error = assertFailsWith<KeyClientException> {
+            runBlocking {
+                withTimeout(10_000) { unreachable.message(1, "prompt") }
+            }
+        }
+
+        assertTrue(error.cause is IOException)
+    }
+
+    @Test
+    fun `a base url with a trailing slash still posts one clean path`() {
+        server.enqueue(MockResponse().setResponseCode(202))
+        val slashed = KeyClient(server.url("/").toString())
+
+        runBlocking { slashed.abort(1) }
+
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/api/conversations/1/abort", request.path)
+    }
+
+    @Test
+    fun `a base url that is not a url refuses construction`() {
+        assertFailsWith<IllegalArgumentException> { KeyClient("key host on the wall") }
+    }
+}

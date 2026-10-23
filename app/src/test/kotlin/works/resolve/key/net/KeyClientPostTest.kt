@@ -102,7 +102,13 @@ class KeyClientPostTest {
             }
         }
 
-        assertTrue(error.cause is IOException)
+        // Coroutines' stack-trace recovery may copy a cross-thread failure through this
+        // exception's own (message, cause) constructor before the test sees it, so the IO
+        // failure can sit beneath the copy rather than directly as the cause.
+        assertTrue(
+            generateSequence<Throwable>(error) { it.cause }.any { it is IOException },
+            "expected an IOException beneath: $error",
+        )
     }
 
     @Test

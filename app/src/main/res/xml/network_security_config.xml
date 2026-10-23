@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The harness gateway is a plain-HTTP LAN host, so cleartext is permitted
+     for every destination. Tighten per-domain once the transport grows a
+     TLS option. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -122,7 +122,7 @@ class TranscriptProjectionTest {
     }
 
     @Test
-    fun `the live partial answer is appended after the settled rows`() {
+    fun `the live partial is appended after the settled rows and a silent one still draws`() {
         val rows = projectTranscript(
             frame(
                 entries = listOf(user("e1", "fix the login bug")),
@@ -140,20 +140,16 @@ class TranscriptProjectionTest {
             ),
             live.blocks
         )
-    }
 
-    @Test
-    fun `a live generation that has written nothing yet is still drawn as working`() {
-        val rows = projectTranscript(
-            frame(
-                entries = emptyList(),
-                docs = mapOf("pi.live" to liveDoc(text = "", thinking = null))
-            )
-        )
-
+        // A generation that has written nothing yet is drawn as working, not left off the screen.
         assertEquals(
             listOf(TranscriptRow.Assistant("live", listOf(AssistantBlock.Text("…")), live = true)),
-            rows
+            projectTranscript(
+                frame(
+                    entries = emptyList(),
+                    docs = mapOf("pi.live" to liveDoc(text = "", thinking = null))
+                )
+            )
         )
     }
 

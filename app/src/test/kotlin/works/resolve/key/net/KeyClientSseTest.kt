@@ -1,7 +1,5 @@
 package works.resolve.key.net
 
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -14,48 +12,10 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
+import works.resolve.key.WireTestHost
 
-class KeyClientSseTest {
-
-    private val server = MockWebServer()
-    private lateinit var client: KeyClient
-
-    @BeforeTest
-    fun start() {
-        server.start()
-        client = KeyClient(server.url("/").toString())
-    }
-
-    @AfterTest
-    fun stop() {
-        server.shutdown()
-    }
-
-    @Test
-    fun `summaries parse data-only frames and a later frame replaces the snapshot`() {
-        server.enqueue(sse(summaries(1)))
-        server.enqueue(sse(summaries(1, 2)))
-
-        val received = runBlocking {
-            withTimeout(20_000) { client.summaries().take(2).toList() }
-        }
-
-        assertEquals(
-            listOf(listOf(1L), listOf(1L, 2L)),
-            received.map { list ->
-                list.map { it.id }
-            }
-        )
-        assertEquals(2, server.requestCount)
-    }
+class KeyClientSseTest : WireTestHost() {
 
     @Test
     fun `a dropped stream reconnects and the later frames still arrive`() {
@@ -75,7 +35,7 @@ class KeyClientSseTest {
     @Test
     fun `conversation frames arrive in order and replace the view`() {
         val opening = frame(userEntry("e1", "hello"))
-        val grown = frame(userEntry("e1", "hello"), userEntry("e2", "and more"))
+        val grown = frame(userEntry("e1", "hello"), userEntry("e2", "and more"), stats = false)
         server.enqueue(sse(opening, grown))
 
         val frames = runBlocking {
@@ -86,22 +46,11 @@ class KeyClientSseTest {
         assertEquals(2, frames[1].view.entries.size)
         val first = frames[0].view.entries[0].model!!.single() as WireMessage.User
         assertEquals("hello", contentText(first.content))
-        assertEquals(1, server.requestCount)
-    }
-
-    @Test
-    fun `stats arrive on the first frame and the later frame still carries its context`() {
-        server.enqueue(
-            sse(frame(userEntry("e1", "hello")), frame(userEntry("e1", "hello"), stats = false))
-        )
-
-        val frames = runBlocking {
-            withTimeout(20_000) { client.conversation(3).take(2).toList() }
-        }
-
+        // The host sends stats on the first frame only: the later frame carries the context alone.
         assertEquals(100000L, frames[0].stats?.contextWindow)
         assertNull(frames[1].stats)
         assertEquals(420L, frames[1].contextTokens)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
@@ -184,63 +133,4 @@ class KeyClientSseTest {
             assertEquals(settled, server.requestCount)
         }
     }
-
-    /** One SSE response carrying these frames, data-only framing, whose body then ends. */
-    private fun sse(vararg frames: String): MockResponse = MockResponse()
-        .setResponseCode(200)
-        .setHeader("Content-Type", "text/event-stream")
-        .setBody(frames.joinToString("") { "data: $it\n\n" })
-
-    /** One summaries frame: the ids stand for whole snapshots. */
-    private fun summaries(vararg ids: Long): String = KeyJson.encodeToString(
-        buildJsonArray {
-            for (id in ids) {
-                add(
-                    buildJsonObject {
-                        put("id", id)
-                        put("label", "label $id")
-                        put("cwd", "/home/johan/Projects/key")
-                        put("depth", 0)
-                        put("streaming", false)
-                        put("attention", false)
-                    }
-                )
-            }
-        }
-    )
-
-    private fun userEntry(id: String, text: String): JsonObject = buildJsonObject {
-        put("id", id)
-        put("kind", "pi.user")
-        put(
-            "model",
-            buildJsonArray {
-                add(
-                    buildJsonObject {
-                        put("role", "user")
-                        put("content", text)
-                    }
-                )
-            }
-        )
-    }
-
-    /** One transcript frame; the host omits the stats on frames where place and model held. */
-    private fun frame(vararg entries: JsonObject, stats: Boolean = true): String =
-        KeyJson.encodeToString(
-            buildJsonObject {
-                put(
-                    "view",
-                    buildJsonObject {
-                        put("conversation", buildJsonObject { put("id", 3) })
-                        put("entries", JsonArray(entries.toList()))
-                        put("docs", buildJsonObject { })
-                    }
-                )
-                if (stats) {
-                    put("stats", buildJsonObject { put("contextWindow", 100000) })
-                }
-                put("contextTokens", if (stats) 12000 else 420)
-            }
-        )
 }

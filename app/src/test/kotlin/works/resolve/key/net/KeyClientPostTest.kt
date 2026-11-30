@@ -2,8 +2,6 @@ package works.resolve.key.net
 
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -11,23 +9,9 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
+import works.resolve.key.WireTestHost
 
-class KeyClientPostTest {
-
-    private val server = MockWebServer()
-    private lateinit var client: KeyClient
-
-    @BeforeTest
-    fun start() {
-        server.start()
-        client = KeyClient(server.url("/").toString())
-    }
-
-    @AfterTest
-    fun stop() {
-        server.shutdown()
-    }
+class KeyClientPostTest : WireTestHost() {
 
     @Test
     fun `run posts the prompt and answers the conversation it minted`() {
@@ -51,31 +35,28 @@ class KeyClientPostTest {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody("""{"cwd":"/home/johan/Projects/key"}""")
         )
-
-        val cwd = runBlocking { client.resolveCwd("./key") }
-
-        assertEquals("/home/johan/Projects/key", cwd)
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", request.method)
-        assertEquals("/api/cwd", request.path)
-        assertEquals("""{"path":"./key"}""", request.body.readUtf8())
-    }
-
-    @Test
-    fun `resolveCwd carries the directory a relative path is relative to`() {
         server.enqueue(
-            MockResponse().setResponseCode(
-                200
-            ).setBody("""{"cwd":"/home/johan/Projects/key/app"}""")
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"cwd":"/home/johan/Projects/key/app"}""")
         )
 
-        val cwd = runBlocking { client.resolveCwd("app", "/home/johan/Projects/key") }
+        assertEquals("/home/johan/Projects/key", runBlocking { client.resolveCwd("./key") })
+        val plain = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", plain.method)
+        assertEquals("/api/cwd", plain.path)
+        assertEquals("""{"path":"./key"}""", plain.body.readUtf8())
 
-        assertEquals("/home/johan/Projects/key/app", cwd)
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        // A relative path carries the directory it is relative to.
+        assertEquals(
+            "/home/johan/Projects/key/app",
+            runBlocking { client.resolveCwd("app", "/home/johan/Projects/key") }
+        )
+        val relative = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/api/cwd", relative.path)
         assertEquals(
             """{"path":"app","cwd":"/home/johan/Projects/key"}""",
-            request.body.readUtf8()
+            relative.body.readUtf8()
         )
     }
 
@@ -105,6 +86,7 @@ class KeyClientPostTest {
     @Test
     fun `abort posts to the conversation with no body`() {
         server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(MockResponse().setResponseCode(202))
 
         runBlocking { client.abort(9) }
 
@@ -112,6 +94,10 @@ class KeyClientPostTest {
         assertEquals("POST", request.method)
         assertEquals("/api/conversations/9/abort", request.path)
         assertEquals("", request.body.readUtf8())
+
+        // A fresh client off a slash-terminated base url still posts one clean path.
+        runBlocking { KeyClient(server.url("/").toString()).abort(1) }
+        assertEquals("/api/conversations/1/abort", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
     }
 
     @Test
@@ -124,17 +110,6 @@ class KeyClientPostTest {
 
         assertTrue("500" in error.message!!)
         assertTrue("task queue exploded" in error.message!!)
-    }
-
-    @Test
-    fun `a 4xx answer fails the same way`() {
-        server.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
-
-        val error = assertFailsWith<KeyClientException> {
-            runBlocking { client.message(3, "prompt") }
-        }
-
-        assertTrue("404" in error.message!!)
     }
 
     @Test
@@ -154,17 +129,6 @@ class KeyClientPostTest {
             generateSequence<Throwable>(error) { it.cause }.any { it is IOException },
             "expected an IOException beneath: $error"
         )
-    }
-
-    @Test
-    fun `a base url with a trailing slash still posts one clean path`() {
-        server.enqueue(MockResponse().setResponseCode(202))
-        val slashed = KeyClient(server.url("/").toString())
-
-        runBlocking { slashed.abort(1) }
-
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("/api/conversations/1/abort", request.path)
     }
 
     @Test

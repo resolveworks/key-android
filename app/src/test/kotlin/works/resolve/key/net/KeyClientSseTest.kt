@@ -1,5 +1,12 @@
 package works.resolve.key.net
 
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
@@ -15,12 +22,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertTrue
 
 class KeyClientSseTest {
 
@@ -47,7 +48,12 @@ class KeyClientSseTest {
             withTimeout(20_000) { client.summaries().take(2).toList() }
         }
 
-        assertEquals(listOf(listOf(1L), listOf(1L, 2L)), received.map { list -> list.map { it.id } })
+        assertEquals(
+            listOf(listOf(1L), listOf(1L, 2L)),
+            received.map { list ->
+                list.map { it.id }
+            }
+        )
         assertEquals(2, server.requestCount)
     }
 
@@ -84,12 +90,27 @@ class KeyClientSseTest {
     }
 
     @Test
+    fun `stats arrive on the first frame and the later frame still carries its context`() {
+        server.enqueue(
+            sse(frame(userEntry("e1", "hello")), frame(userEntry("e1", "hello"), stats = false))
+        )
+
+        val frames = runBlocking {
+            withTimeout(20_000) { client.conversation(3).take(2).toList() }
+        }
+
+        assertEquals(100000L, frames[0].stats?.contextWindow)
+        assertNull(frames[1].stats)
+        assertEquals(420L, frames[1].contextTokens)
+    }
+
+    @Test
     fun `comment pings are not frames`() {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setHeader("Content-Type", "text/event-stream")
-                .setBody("data: ${summaries(1)}\n\n: keepalive ping\ndata: ${summaries(1, 2)}\n\n"),
+                .setBody("data: ${summaries(1)}\n\n: keepalive ping\ndata: ${summaries(1, 2)}\n\n")
         )
 
         val received = runBlocking {
@@ -97,6 +118,23 @@ class KeyClientSseTest {
         }
 
         assertEquals(listOf(1L, 2L), received[1].map { it.id })
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a frame that does not decode fails the flow instead of reconnecting`() {
+        server.enqueue(sse(summaries(1), "{not json"))
+        server.enqueue(sse(summaries(1)))
+
+        val error = assertFailsWith<KeyClientException> {
+            runBlocking {
+                withTimeout(20_000) { client.summaries().toList() }
+            }
+        }
+
+        assertTrue("corrupt frame" in error.message!!)
+        // A reconnect would have asked the host again within the first 250 ms backoff.
+        Thread.sleep(300)
         assertEquals(1, server.requestCount)
     }
 
@@ -148,48 +186,47 @@ class KeyClientSseTest {
     }
 
     /** One SSE response carrying these frames, data-only framing, whose body then ends. */
-    private fun sse(vararg frames: String): MockResponse =
-        MockResponse()
-            .setResponseCode(200)
-            .setHeader("Content-Type", "text/event-stream")
-            .setBody(frames.joinToString("") { "data: $it\n\n" })
+    private fun sse(vararg frames: String): MockResponse = MockResponse()
+        .setResponseCode(200)
+        .setHeader("Content-Type", "text/event-stream")
+        .setBody(frames.joinToString("") { "data: $it\n\n" })
 
     /** One summaries frame: the ids stand for whole snapshots. */
-    private fun summaries(vararg ids: Long): String =
-        KeyJson.encodeToString(
-            buildJsonArray {
-                for (id in ids) {
-                    add(
-                        buildJsonObject {
-                            put("id", id)
-                            put("label", "label $id")
-                            put("cwd", "/home/johan/Projects/key")
-                            put("depth", 0)
-                            put("running", false)
-                        },
-                    )
-                }
-            },
-        )
-
-    private fun userEntry(id: String, text: String): JsonObject =
-        buildJsonObject {
-            put("id", id)
-            put("kind", "pi.user")
-            put(
-                "model",
-                buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("role", "user")
-                            put("content", text)
-                        },
-                    )
-                },
-            )
+    private fun summaries(vararg ids: Long): String = KeyJson.encodeToString(
+        buildJsonArray {
+            for (id in ids) {
+                add(
+                    buildJsonObject {
+                        put("id", id)
+                        put("label", "label $id")
+                        put("cwd", "/home/johan/Projects/key")
+                        put("depth", 0)
+                        put("streaming", false)
+                        put("attention", false)
+                    }
+                )
+            }
         }
+    )
 
-    private fun frame(vararg entries: JsonObject): String =
+    private fun userEntry(id: String, text: String): JsonObject = buildJsonObject {
+        put("id", id)
+        put("kind", "pi.user")
+        put(
+            "model",
+            buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("role", "user")
+                        put("content", text)
+                    }
+                )
+            }
+        )
+    }
+
+    /** One transcript frame; the host omits the stats on frames where place and model held. */
+    private fun frame(vararg entries: JsonObject, stats: Boolean = true): String =
         KeyJson.encodeToString(
             buildJsonObject {
                 put(
@@ -198,16 +235,12 @@ class KeyClientSseTest {
                         put("conversation", buildJsonObject { put("id", 3) })
                         put("entries", JsonArray(entries.toList()))
                         put("docs", buildJsonObject { })
-                    },
+                    }
                 )
-                put(
-                    "stats",
-                    buildJsonObject {
-                        put("contextWindow", 100000)
-                        put("model", "claude-sonnet-4-5")
-                        put("thinkingLevel", "high")
-                    },
-                )
-            },
+                if (stats) {
+                    put("stats", buildJsonObject { put("contextWindow", 100000) })
+                }
+                put("contextTokens", if (stats) 12000 else 420)
+            }
         )
 }

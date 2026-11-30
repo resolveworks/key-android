@@ -1,9 +1,5 @@
 package works.resolve.key.net
 
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
@@ -12,6 +8,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 
 class KeyClientPostTest {
 
@@ -30,19 +30,64 @@ class KeyClientPostTest {
     }
 
     @Test
-    fun `run posts the prompt and answers the task id`() {
-        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"task": 12}"""))
+    fun `run posts the prompt and answers the conversation it minted`() {
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"conversation": 12}"""))
 
-        val task = runBlocking { client.run("fix the login bug", "/home/johan/Projects/key") }
+        val conversation =
+            runBlocking { client.run("fix the login bug", "/home/johan/Projects/key") }
 
-        assertEquals(12L, task)
+        assertEquals(12L, conversation)
         val request = server.takeRequest(2, TimeUnit.SECONDS)!!
         assertEquals("POST", request.method)
         assertEquals("/api/run", request.path)
         assertEquals(
             """{"prompt":"fix the login bug","cwd":"/home/johan/Projects/key"}""",
-            request.body.readUtf8(),
+            request.body.readUtf8()
         )
+    }
+
+    @Test
+    fun `resolveCwd posts the path and answers the host's directory`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"cwd":"/home/johan/Projects/key"}""")
+        )
+
+        val cwd = runBlocking { client.resolveCwd("./key") }
+
+        assertEquals("/home/johan/Projects/key", cwd)
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/api/cwd", request.path)
+        assertEquals("""{"path":"./key"}""", request.body.readUtf8())
+    }
+
+    @Test
+    fun `resolveCwd carries the directory a relative path is relative to`() {
+        server.enqueue(
+            MockResponse().setResponseCode(
+                200
+            ).setBody("""{"cwd":"/home/johan/Projects/key/app"}""")
+        )
+
+        val cwd = runBlocking { client.resolveCwd("app", "/home/johan/Projects/key") }
+
+        assertEquals("/home/johan/Projects/key/app", cwd)
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals(
+            """{"path":"app","cwd":"/home/johan/Projects/key"}""",
+            request.body.readUtf8()
+        )
+    }
+
+    @Test
+    fun `a directory the host will not resolve fails with its own words`() {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("ENOENT: no such directory"))
+
+        val error = assertFailsWith<KeyClientException> {
+            runBlocking { client.resolveCwd("/nowhere") }
+        }
+
+        assertTrue("ENOENT: no such directory" in error.message!!)
     }
 
     @Test
@@ -107,7 +152,7 @@ class KeyClientPostTest {
         // failure can sit beneath the copy rather than directly as the cause.
         assertTrue(
             generateSequence<Throwable>(error) { it.cause }.any { it is IOException },
-            "expected an IOException beneath: $error",
+            "expected an IOException beneath: $error"
         )
     }
 

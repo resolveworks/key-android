@@ -1,11 +1,5 @@
 package works.resolve.key.net
 
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -13,6 +7,12 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class KeyModelsTest {
 
@@ -20,27 +20,34 @@ class KeyModelsTest {
     fun `a summaries frame decodes into the snapshot list`() {
         val frame = """
             [
-              {"id": 7, "label": "fix the login bug", "cwd": "/home/johan/Projects/key", "depth": 0, "running": true},
-              {"id": 9, "label": "run the tests", "cwd": "/home/johan/Projects/key", "depth": 1, "running": false}
+              {"id": 7, "label": "fix the login bug", "cwd": "/home/johan/Projects/key",
+               "depth": 0, "streaming": true, "attention": true},
+              {"id": 9, "label": "run the tests", "depth": 1, "streaming": false, "attention": false}
             ]
         """.trimIndent()
 
         val summaries = KeyJson.decodeFromString<List<Summary>>(frame)
 
         assertEquals(2, summaries.size)
-        assertEquals(Summary(7, "fix the login bug", "/home/johan/Projects/key", 0, true), summaries[0])
-        assertEquals(Summary(9, "run the tests", "/home/johan/Projects/key", 1, false), summaries[1])
+        assertEquals(
+            Summary(7, "fix the login bug", "/home/johan/Projects/key", 0, true, true),
+            summaries[0]
+        )
+        // A conversation nobody configured yet has no directory, and needs no attention.
+        assertEquals(Summary(9, "run the tests", null, 1, false, false), summaries[1])
     }
 
     @Test
-    fun `stats without a branch decode to no branch`() {
-        val stats = """
-            {"contextWindow": 131072, "model": "deepseek-flash", "thinkingLevel": "high"}
-        """.trimIndent()
+    fun `stats are the branch and the window alone`() {
+        val stats = """{"branch": "agent/wire", "contextWindow": 131072}"""
 
         assertEquals(
-            Stats(contextWindow = 131072, model = "deepseek-flash", thinkingLevel = "high"),
-            KeyJson.decodeFromString<Stats>(stats),
+            Stats(branch = "agent/wire", contextWindow = 131072),
+            KeyJson.decodeFromString<Stats>(stats)
+        )
+        assertEquals(
+            Stats(contextWindow = 131072),
+            KeyJson.decodeFromString<Stats>("""{"contextWindow": 131072}""")
         )
     }
 
@@ -49,10 +56,9 @@ class KeyModelsTest {
         val frame = KeyJson.decodeFromString<Frame>(frameJson)
 
         assertEquals(7L, frame.view.conversation.id)
-        assertEquals("agent/wire", frame.stats.branch)
-        assertEquals(200000L, frame.stats.contextWindow)
-        assertEquals("claude-sonnet-4-5", frame.stats.model)
-        assertEquals("high", frame.stats.thinkingLevel)
+        assertEquals("agent/wire", frame.stats?.branch)
+        assertEquals(200000L, frame.stats?.contextWindow)
+        assertEquals(12400L, frame.contextTokens)
 
         assertEquals(
             listOf(
@@ -63,9 +69,9 @@ class KeyModelsTest {
                 "pi.user",
                 "pi.tool-result",
                 "pi.reset",
-                "pi.compaction",
+                "pi.compaction"
             ),
-            frame.view.entries.map { it.kind },
+            frame.view.entries.map { it.kind }
         )
 
         val system = frame.view.entries[0].model!!.single() as WireMessage.System
@@ -84,7 +90,7 @@ class KeyModelsTest {
         assertEquals("read", call.name)
         assertEquals(
             "src/routes/login.ts",
-            call.arguments.jsonObject["path"]!!.jsonPrimitive.content,
+            call.arguments.jsonObject["path"]!!.jsonPrimitive.content
         )
         assertEquals("toolUse", assistant.stopReason)
         assertNull(assistant.errorMessage)
@@ -95,7 +101,7 @@ class KeyModelsTest {
         assertEquals("src/routes/login.ts: 120 lines", contentText(result.content))
         assertEquals(
             "@@ -10,2 +10,2 @@\n-  if (user.name)\n+  if (user.isAdmin)\n",
-            result.details!!.jsonObject["diff"]!!.jsonPrimitive.content,
+            result.details!!.jsonObject["diff"]!!.jsonPrimitive.content
         )
         assertFalse(result.isError)
 
@@ -107,7 +113,10 @@ class KeyModelsTest {
 
         assertNull(frame.view.entries[6].model)
 
-        assertEquals("/home/johan/Projects/key", KeyDocs.agent(frame.view)?.cwd)
+        val agent = KeyDocs.agent(frame.view) ?: fail("the agent doc is there")
+        assertEquals("/home/johan/Projects/key", agent.cwd)
+        assertEquals(KeyDocs.AgentModel("anthropic", "claude-sonnet-4-5"), agent.model)
+        assertEquals("high", agent.thinkingLevel)
 
         val partial =
             KeyDocs.live(frame.view)?.generation?.message ?: fail("the live doc carries no partial")
@@ -115,6 +124,29 @@ class KeyModelsTest {
         assertEquals("partial thinking", partialThinking.thinking)
         assertEquals("partial answer", (partial.content[1] as WireContent.TextBlock).text)
         assertNull(partial.errorMessage)
+    }
+
+    @Test
+    fun `a frame without stats still decodes with its context tokens`() {
+        val frame = """
+            {
+              "view": {"conversation": {"id": 3}, "entries": [], "docs": {}},
+              "contextTokens": 812
+            }
+        """.trimIndent()
+
+        val decoded = KeyJson.decodeFromString<Frame>(frame)
+
+        assertNull(decoded.stats)
+        assertEquals(812L, decoded.contextTokens)
+    }
+
+    @Test
+    fun `an agent doc without a model or thinking level reads them as absent`() {
+        val doc = KeyJson.decodeFromString<KeyDocs.AgentDoc>("""{"cwd": "/tmp"}""")
+
+        assertNull(doc.model)
+        assertNull(doc.thinkingLevel)
     }
 
     @Test
@@ -295,8 +327,8 @@ class KeyModelsTest {
               }
             }
           },
-          "stats": {"branch": "agent/wire", "contextWindow": 200000,
-                    "model": "claude-sonnet-4-5", "thinkingLevel": "high"}
+          "stats": {"branch": "agent/wire", "contextWindow": 200000},
+          "contextTokens": 12400
         }
     """.trimIndent()
 }

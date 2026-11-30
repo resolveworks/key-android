@@ -1,4 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Key</string>
+
+    <!-- The conversation list -->
+    <string name="host_settings">Host settings</string>
+    <string name="new_conversation">New conversation</string>
+    <string name="connecting">Connecting to %1$s…</string>
+    <string name="host_missing">No host configured</string>
+    <string name="no_conversations">No conversations yet</string>
+    <string name="no_cwd">—</string>
+    <string name="retry">Retry</string>
+    <string name="dismiss">Dismiss</string>
+
+    <!-- One transcript -->
+    <string name="back">Back</string>
+    <string name="conversation">Conversation #%1$d</string>
+    <string name="connecting_transcript">connecting…</string>
+    <string name="empty_transcript">empty transcript</string>
+    <string name="running">running</string>
+    <string name="composer_placeholder">Message key…</string>
+    <string name="send">Send</string>
+    <string name="stop">Stop</string>
+
+    <!-- A fresh trajectory -->
+    <string name="directory">Directory</string>
+    <string name="prompt">Prompt</string>
+    <string name="start">Start</string>
+    <string name="starting">Starting…</string>
+    <string name="cancel">Cancel</string>
+
+    <!-- Host settings -->
+    <string name="host">Host</string>
+    <string name="host_url">Host URL</string>
+    <string name="host_url_placeholder">http://10.0.2.2:7317</string>
+    <string name="host_url_hint">The emulator reaches your machine at 10.0.2.2:7317; a LAN address, or 127.0.0.1 over adb reverse, works too.</string>
+    <string name="save">Save</string>
 </resources>

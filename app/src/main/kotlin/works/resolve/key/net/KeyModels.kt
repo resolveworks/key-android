@@ -20,39 +20,44 @@ import kotlinx.serialization.json.double
  */
 val KeyJson: Json = Json { ignoreUnknownKeys = true }
 
-/** One line in the transcript picker: a context's conversation, and whether it is running. */
+/** One line in the transcript picker: a context's conversation, and where it stands. */
 @Serializable
 data class Summary(
     val id: Long,
+    /** The prompt that started the conversation. */
     val label: String,
-    val cwd: String,
+    /** The directory it runs in, unset until the conversation is configured. */
+    val cwd: String? = null,
+    /** Steps below the conversation whose task created it: 0 for a cascade's kickoff. */
     val depth: Int,
-    val running: Boolean,
+    /** This conversation's own run is in flight. */
+    val streaming: Boolean,
+    /** The cascade stopped here, the next move is the human's, and no one has looked since. */
+    val attention: Boolean = false
 )
 
-/** What a view cannot say: the branch, the context window, the model and its thinking level. */
+/** What a view cannot say: the branch, and the context window it spends. */
 @Serializable
 data class Stats(
     /** The branch the cwd is on; the host omits it outside a repository. */
     val branch: String? = null,
-    val contextWindow: Long,
-    val model: String,
-    val thinkingLevel: String,
+    val contextWindow: Long
 )
 
-/** One frame of a transcript stream: the whole view, plus the stats the view cannot carry. */
+/**
+ * One frame of a transcript stream: the whole view, the stats, and the context it carries. The
+ * host sends stats only when the place or model changed — a later frame's silence is the last
+ * stats still standing — while the context size changes with every turn.
+ */
 @Serializable
-data class Frame(
-    val view: ConversationView,
-    val stats: Stats,
-)
+data class Frame(val view: ConversationView, val stats: Stats? = null, val contextTokens: Long)
 
 /** One conversation as the host mounts it: the record, the raw entries, the built-in docs. */
 @Serializable
 data class ConversationView(
     val conversation: ConversationRecord,
     val entries: List<EntryRecord>,
-    val docs: Map<String, JsonElement>,
+    val docs: Map<String, JsonElement>
 )
 
 /** Owner and creator edges are unread by the UI: the id is all of the record it reads. */
@@ -68,7 +73,7 @@ data class EntryRecord(
     val id: String,
     val kind: String,
     /** Messages contributed to model context; absent for bookkeeping entries, e.g. a plain reset. */
-    val model: List<WireMessage>? = null,
+    val model: List<WireMessage>? = null
 )
 
 /**
@@ -89,7 +94,7 @@ sealed class WireMessage {
     data class Assistant(
         val content: List<WireContent>,
         val stopReason: String? = null,
-        val errorMessage: String? = null,
+        val errorMessage: String? = null
     ) : WireMessage()
 
     /** pi-ai spells this role "toolResult" — camelCase, unlike the entry kind's kebab. */
@@ -100,7 +105,7 @@ sealed class WireMessage {
         val toolName: String,
         val content: JsonElement,
         val details: JsonElement? = null,
-        val isError: Boolean = false,
+        val isError: Boolean = false
     ) : WireMessage()
 
     /** Positional prompt state: pi.system entries carry these; the transcript does not draw them. */
@@ -123,19 +128,13 @@ sealed class WireContent {
     /** pi-ai spells this type "toolCall". Arguments stay JSON: the UI previews, never parses them. */
     @Serializable
     @SerialName("toolCall")
-    data class ToolCallBlock(
-        val id: String,
-        val name: String,
-        val arguments: JsonElement,
-    ) : WireContent()
+    data class ToolCallBlock(val id: String, val name: String, val arguments: JsonElement) :
+        WireContent()
 
     /** Decoded so transcripts with images don't throw; the UI has nothing to say about them. */
     @Serializable
     @SerialName("image")
-    data class ImageBlock(
-        val mimeType: String? = null,
-        val data: String? = null,
-    ) : WireContent()
+    data class ImageBlock(val mimeType: String? = null, val data: String? = null) : WireContent()
 }
 
 /**
@@ -144,11 +143,14 @@ sealed class WireContent {
  */
 fun contentText(content: JsonElement): String = when (content) {
     is JsonPrimitive -> if (content.isString) content.content else ""
-    is JsonArray -> content
-        .filterIsInstance<JsonObject>()
-        .filter { it.stringField("type") == "text" }
-        .mapNotNull { it.stringField("text") }
-        .joinToString("\n")
+
+    is JsonArray ->
+        content
+            .filterIsInstance<JsonObject>()
+            .filter { it.stringField("type") == "text" }
+            .mapNotNull { it.stringField("text") }
+            .joinToString("\n")
+
     else -> ""
 }
 
@@ -159,15 +161,23 @@ data class UsageTotals(
     val cacheRead: Long,
     val cacheWrite: Long,
     val totalTokens: Long,
-    val costTotal: Double,
+    val costTotal: Double
 )
 
 /** Accessors for the built-in docs a view carries: the pieces of pi state the UI reads. */
 object KeyDocs {
 
-    /** pi.agent: where the conversation runs. Unread fields (model, extensions) stay unread. */
+    /** pi.agent: where and how the conversation runs. Unread fields (extensions, tools) stay unread. */
     @Serializable
-    data class AgentDoc(val cwd: String? = null)
+    data class AgentDoc(
+        val cwd: String? = null,
+        val model: AgentModel? = null,
+        val thinkingLevel: String? = null
+    )
+
+    /** The model the conversation runs: a provider's name for it. */
+    @Serializable
+    data class AgentModel(val provider: String, val modelId: String)
 
     /** pi.live: the run in flight — the run, its tool round, and the answer still being written. */
     @Serializable
@@ -183,7 +193,7 @@ object KeyDocs {
     @Serializable
     data class PartialAssistant(
         val content: List<WireContent> = emptyList(),
-        val errorMessage: String? = null,
+        val errorMessage: String? = null
     )
 
     /** The agent doc, when the conversation has one: absent doc, no agent. */

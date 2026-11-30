@@ -1,6 +1,7 @@
 package works.resolve.key.ui
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
@@ -13,6 +14,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -43,6 +45,9 @@ class KeyViewModelTest {
     private val server = MockWebServer()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
+
+    /** Every view model a test built, so the teardown can end their watches with the server. */
+    private val viewModels = CopyOnWriteArrayList<KeyViewModel>()
     private lateinit var settings: SettingsRepository
 
     /** One response per request, chosen by the test through [reply]. */
@@ -69,17 +74,23 @@ class KeyViewModelTest {
 
     @AfterTest
     fun stop() {
+        // A live view model would keep retrying the port this shutdown closes, for the rest of
+        // the JVM run, and write over the next test's state with it.
+        viewModels.forEach { it.viewModelScope.cancel() }
         server.shutdown()
         scope.cancel()
         Dispatchers.resetMain()
     }
+
+    private fun newViewModel(): KeyViewModel =
+        KeyViewModel(settings, ::client).also { viewModels += it }
 
     @Test
     fun `a saved host lists the conversations its summaries frame carries`() {
         reply = { path -> if (path == "/api/conversations") sse(summaries()) else missing() }
         runBlocking { settings.setHostUrl(server.url("/").toString()) }
 
-        val viewModel = KeyViewModel(settings, ::client)
+        val viewModel = newViewModel()
 
         val state = viewModel.await { it.summaries != null }
         assertEquals(listOf(7L), state.summaries!!.map { it.id })
@@ -88,7 +99,7 @@ class KeyViewModelTest {
 
     @Test
     fun `a host is asked for until one is saved`() {
-        val viewModel = KeyViewModel(settings, ::client)
+        val viewModel = newViewModel()
 
         val state = viewModel.await { it.hostSettings != null }
         assertNull(state.hostUrl)
@@ -116,7 +127,7 @@ class KeyViewModelTest {
             }
         }
         runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = KeyViewModel(settings, ::client)
+        val viewModel = newViewModel()
         viewModel.await { it.summaries != null }
 
         viewModel.open(3)
@@ -136,7 +147,9 @@ class KeyViewModelTest {
             }
         }
         runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = KeyViewModel(settings, ::client)
+        val viewModel = newViewModel()
+        // The watch starts under the saved host: opening before it is known opens nothing.
+        viewModel.await { it.summaries != null }
         viewModel.open(3)
         viewModel.await { it.transcript?.frame != null }
 
@@ -167,7 +180,7 @@ class KeyViewModelTest {
             }
         }
         runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = KeyViewModel(settings, ::client)
+        val viewModel = newViewModel()
         viewModel.await { it.summaries != null }
 
         viewModel.newConversation()
@@ -186,8 +199,14 @@ class KeyViewModelTest {
     }
 
     /** Wait for the state an intent should produce, and fail at the timeout when it never comes. */
-    private fun KeyViewModel.await(predicate: (KeyUiState) -> Boolean): KeyUiState =
-        runBlocking { withTimeout(20_000) { uiState.first(predicate) } }
+    private fun KeyViewModel.await(predicate: (KeyUiState) -> Boolean): KeyUiState = runBlocking {
+        try {
+            withTimeout(20_000) { uiState.first(predicate) }
+        } catch (timeout: TimeoutCancellationException) {
+            // A bare timeout says nothing about what the app was showing instead.
+            throw AssertionError("state: ${uiState.value}", timeout)
+        }
+    }
 
     private fun client(baseUrl: String): KeyClient = KeyClient(baseUrl)
 
@@ -199,9 +218,10 @@ class KeyViewModelTest {
         .setHeader("Content-Type", "text/event-stream")
         .setBody(frames.joinToString("") { "data: $it\n\n" })
 
+    // One frame is one `data:` line, so this literal must hold no newline: a continuation line
+    // is not a data line and the SSE reader drops it, leaving JSON that will not decode.
     private fun summaries(): String =
-        """[{"id": 7, "label": "fix the login bug", "cwd": "/home/johan/Projects/key",
-        "depth": 0, "streaming": false, "attention": false}]"""
+        """[{"id":7,"label":"fix the login bug","cwd":"/home/johan/Projects/key","depth":0,"streaming":false,"attention":false}]"""
 
     private fun frame(contextTokens: Long, stats: Boolean = true): String {
         val json = buildJsonObject {

@@ -28,12 +28,11 @@ sealed interface TranscriptRow {
         val live: Boolean = false
     ) : TranscriptRow
 
-    /** One answered call: the tool, the argument that names it, and what came back. */
+    /** One answered call: show its name, identifying argument, and whether it failed. */
     data class ToolResult(
         override val key: String,
         val name: String,
         val detail: String?,
-        val text: String,
         val isError: Boolean
     ) : TranscriptRow
 
@@ -54,12 +53,8 @@ sealed interface AssistantBlock {
     data class Thinking(val text: String) : AssistantBlock
 
     /** A call whose result has not landed: still running on the host. */
-    data class RunningCall(
-        val name: String,
-        val detail: String?,
-        val output: String? = null,
-        val status: String = "running"
-    ) : AssistantBlock
+    data class RunningCall(val name: String, val detail: String?, val status: String = "running") :
+        AssistantBlock
 
     /** The message ended in something other than an answer. */
     data class Failure(val text: String) : AssistantBlock
@@ -93,7 +88,7 @@ fun projectTranscript(frame: Frame, history: TranscriptHistory? = null): List<Tr
         }
         if (unanchored.isNotEmpty()) {
             val blocks = unanchored.map {
-                AssistantBlock.RunningCall(it.name, null, it.output, it.status)
+                AssistantBlock.RunningCall(it.name, null, it.status)
             }
             add(TranscriptRow.Assistant("live-tools", blocks, live = true))
         }
@@ -148,7 +143,6 @@ private fun entryRows(entry: EntryRecord, calls: Calls): List<TranscriptRow> = w
                 key = key(entry.id, index),
                 name = result.toolName,
                 detail = calls.details[result.toolCallId],
-                text = contentText(result.content).trimEnd(),
                 isError = result.isError
             )
         }
@@ -167,33 +161,42 @@ private fun blocksOf(
     errorMessage: String?,
     calls: Calls,
     live: Boolean
-): List<AssistantBlock> {
-    val blocks = content.mapNotNull { block ->
-        when (block) {
-            is WireContent.ThinkingBlock ->
-                block.thinking.trim().takeIf(String::isNotEmpty)?.let(AssistantBlock::Thinking)
+): List<AssistantBlock> = buildList {
+    var index = 0
+    while (index < content.size) {
+        when (val block = content[index++]) {
+            is WireContent.ThinkingBlock -> {
+                // Show consecutive thinking parts as a single Markdown block, like Pathfinder.
+                val thinking = buildString {
+                    append(block.thinking)
+                    while (content.getOrNull(index) is WireContent.ThinkingBlock) {
+                        val next = content[index++] as WireContent.ThinkingBlock
+                        append("\n\n").append(next.thinking)
+                    }
+                }.trim()
+                if (thinking.isNotEmpty()) add(AssistantBlock.Thinking(thinking))
+            }
 
-            is WireContent.TextBlock ->
-                block.text.trim().takeIf(String::isNotEmpty)?.let(AssistantBlock::Text)
+            is WireContent.TextBlock -> if (block.text.isNotBlank()) {
+                add(AssistantBlock.Text(block.text))
+            }
 
-            is WireContent.ToolCallBlock -> if (block.id in calls.answered) {
-                null
-            } else {
+            is WireContent.ToolCallBlock -> if (block.id !in calls.answered) {
                 val slot = calls.live[block.id]
-                AssistantBlock.RunningCall(
-                    slot?.name ?: block.name,
-                    detail(block.arguments),
-                    slot?.output,
-                    slot?.status ?: "running"
+                add(
+                    AssistantBlock.RunningCall(
+                        name = slot?.name ?: block.name,
+                        detail = detail(block.arguments),
+                        status = slot?.status ?: "running"
+                    )
                 )
             }
 
-            is WireContent.ImageBlock -> null
+            is WireContent.ImageBlock -> Unit
         }
-    }.toMutableList()
-    if (live && blocks.isEmpty()) blocks += AssistantBlock.Text("…")
-    failure(stopReason, errorMessage)?.let { blocks += AssistantBlock.Failure(it) }
-    return blocks
+    }
+    if (live && isEmpty()) add(AssistantBlock.Text("…"))
+    failure(stopReason, errorMessage)?.let { add(AssistantBlock.Failure(it)) }
 }
 
 /** How a message that is not an answer ended. */

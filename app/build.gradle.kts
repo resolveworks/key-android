@@ -64,7 +64,7 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
 
-    // Markdown rendering for message and tool-result content (Material 3 themed).
+    // Markdown rendering for assistant replies and thinking (Material 3 themed).
     implementation(libs.markdown.renderer)
     implementation(libs.markdown.renderer.m3)
 

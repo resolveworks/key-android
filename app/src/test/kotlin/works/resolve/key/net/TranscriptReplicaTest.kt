@@ -27,14 +27,18 @@ class TranscriptReplicaTest {
     }
 
     @Test
-    fun `captured live output and draft are replaced by their settled entries`() {
+    fun `captured live call and draft are replaced by their settled entries`() {
         val replica = TranscriptReplica()
-        val rows = captures.getValue("tool-live-settlement").map { event ->
-            projectTranscript(replica.read(event.event, event.data))
+        val frames = captures.getValue("tool-live-settlement").map { event ->
+            replica.read(event.event, event.data)
         }
+        val rows = frames.map { projectTranscript(it) }
+        // Output is present on the wire, but the transcript only shows the call and its status.
+        assertEquals("reading…", KeyDocs.live(frames[2].view)?.tools?.single()?.output)
         val progress = rows[2].flatMap { (it as? TranscriptRow.Assistant)?.blocks.orEmpty() }
             .filterIsInstance<AssistantBlock.RunningCall>().single()
-        assertEquals("reading…", progress.output)
+        assertEquals("fixture_tool", progress.name)
+        assertEquals("running", progress.status)
         assertEquals(1, rows[4].filterIsInstance<TranscriptRow.ToolResult>().size)
         assertTrue(
             rows[6].filterIsInstance<TranscriptRow.Assistant>().single {

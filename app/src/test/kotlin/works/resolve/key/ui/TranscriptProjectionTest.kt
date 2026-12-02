@@ -57,7 +57,41 @@ class TranscriptProjectionTest {
     }
 
     @Test
-    fun `a call its result names is no longer running`() {
+    fun `consecutive thinking parts share one block but stay in transcript order`() {
+        val row = projectTranscript(
+            frame(
+                listOf(
+                    assistant(
+                        1,
+                        thinking("## First"),
+                        thinking("A **detail**."),
+                        text("A reply."),
+                        thinking("A follow-up.")
+                    )
+                )
+            )
+        ).single() as TranscriptRow.Assistant
+
+        assertEquals(
+            listOf(
+                AssistantBlock.Thinking("## First\n\nA **detail**."),
+                AssistantBlock.Text("A reply."),
+                AssistantBlock.Thinking("A follow-up.")
+            ),
+            row.blocks
+        )
+    }
+
+    @Test
+    fun `assistant text keeps indentation for Markdown code blocks`() {
+        val code = "    echo hello"
+        val row = projectTranscript(frame(listOf(assistant(1, text(code))))).single()
+
+        assertEquals(TranscriptRow.Assistant("1:0", listOf(AssistantBlock.Text(code))), row)
+    }
+
+    @Test
+    fun `a completed tool shows the call detail instead of its output`() {
         val rows = projectTranscript(
             frame(
                 listOf(
@@ -78,7 +112,6 @@ class TranscriptProjectionTest {
                     key = "3:0",
                     name = "read",
                     detail = "src/routes/login.ts",
-                    text = "src/routes/login.ts: 120 lines",
                     isError = false
                 )
             ),
@@ -87,15 +120,48 @@ class TranscriptProjectionTest {
     }
 
     @Test
-    fun `a failed tool result wears the error tint`() {
+    fun `a failed tool shows that it failed even if the call is outside the window`() {
         val rows = projectTranscript(
             frame(listOf(result(3, "call_2", "shell", "command failed", isError = true)))
         )
 
         val result = rows.single() as TranscriptRow.ToolResult
         assertTrue(result.isError)
-        assertEquals("command failed", result.text)
         assertNull(result.detail)
+    }
+
+    @Test
+    fun `streaming tool output does not change the projected call row`() {
+        fun liveTool(output: String) = buildJsonObject {
+            put(
+                "tools",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("callId", "call_1")
+                            put("name", "shell")
+                            put("status", "running")
+                            put("output", output)
+                        }
+                    )
+                }
+            )
+        }
+        val entries = listOf(assistant(2, call("call_1", "shell", "/project")))
+        val first = projectTranscript(frame(entries, mapOf("pi.live" to liveTool("line one"))))
+        val next =
+            projectTranscript(frame(entries, mapOf("pi.live" to liveTool("line one\nline two"))))
+
+        assertEquals(
+            listOf(
+                TranscriptRow.Assistant(
+                    "2:0",
+                    listOf(AssistantBlock.RunningCall("shell", "/project"))
+                )
+            ),
+            first
+        )
+        assertEquals(first, next)
     }
 
     @Test

@@ -106,7 +106,7 @@ private fun SummaryRow(summary: Summary, onOpen: (Long) -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                text = summary.label,
+                text = summary.title,
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis

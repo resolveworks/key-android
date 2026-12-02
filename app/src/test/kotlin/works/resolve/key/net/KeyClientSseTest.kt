@@ -14,6 +14,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import works.resolve.key.WireTestHost
+import works.resolve.key.snapshot
+import works.resolve.key.sse
+import works.resolve.key.summaries
+import works.resolve.key.transcriptSse
+import works.resolve.key.userEntry
 
 class KeyClientSseTest : WireTestHost() {
 
@@ -33,24 +38,74 @@ class KeyClientSseTest : WireTestHost() {
     }
 
     @Test
-    fun `conversation frames arrive in order and replace the view`() {
-        val opening = frame(userEntry("e1", "hello"))
-        val grown = frame(userEntry("e1", "hello"), userEntry("e2", "and more"), stats = false)
-        server.enqueue(sse(opening, grown))
+    fun `named events apply in order and a later snapshot replaces the replica`() {
+        server.enqueue(
+            transcriptSse(
+                snapshot(userEntry(1, "hello"), branch = "main"),
+                "delta" to
+                    """{"ops":[["p",["entries"],1,0,[${userEntry(
+                        2,
+                        "and more"
+                    )}]]],"contextTokens":420}""",
+                "delta" to """{"ops":[],"stats":{"contextWindow":200000}}""",
+                snapshot(userEntry(7, "later"), before = 6, contextTokens = 55)
+            )
+        )
 
         val frames = runBlocking {
-            withTimeout(20_000) { client.conversation(3).take(2).toList() }
+            withTimeout(5_000) { client.conversation(3).take(4).toList() }
         }
 
-        assertEquals(1, frames[0].view.entries.size)
-        assertEquals(2, frames[1].view.entries.size)
-        val first = frames[0].view.entries[0].model!!.single() as WireMessage.User
-        assertEquals("hello", contentText(first.content))
-        // The host sends stats on the first frame only: the later frame carries the context alone.
-        assertEquals(100000L, frames[0].stats?.contextWindow)
-        assertNull(frames[1].stats)
-        assertEquals(420L, frames[1].contextTokens)
+        assertEquals(listOf(1L), frames[0].view.entries.map { it.id })
+        assertEquals(listOf(1L, 2L), frames[1].view.entries.map { it.id })
+        assertEquals(frames[0].stats, frames[1].stats)
+        assertEquals("main", frames[1].stats.branch)
+        assertEquals(420L, frames[2].contextTokens)
+        assertEquals(200000L, frames[2].stats.contextWindow)
+        assertNull(frames[2].stats.branch)
+        assertEquals(listOf(7L), frames[3].view.entries.map { it.id })
+        assertEquals(6L, frames[3].view.before)
+        assertEquals(55L, frames[3].contextTokens)
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a reconnect starts with a new snapshot that need not overlap`() {
+        server.enqueue(transcriptSse(snapshot(userEntry(1, "first"), branch = "main")))
+        server.enqueue(transcriptSse(snapshot(userEntry(9, "after reconnect"), before = 4)))
+
+        val frames = runBlocking {
+            withTimeout(5_000) { client.conversation(3).take(2).toList() }
+        }
+
+        assertEquals(
+            listOf(listOf(1L), listOf(9L)),
+            frames.map { frame ->
+                frame.view.entries.map { it.id }
+            }
+        )
+        assertNull(frames.last().stats.branch)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a delta before the reconnect snapshot fails instead of editing the old replica`() {
+        server.enqueue(transcriptSse(snapshot()))
+        server.enqueue(transcriptSse("delta" to """{"ops":[],"contextTokens":20}"""))
+        val frames = mutableListOf<Frame>()
+
+        val error = assertFailsWith<KeyClientException> {
+            runBlocking { withTimeout(5_000) { client.conversation(3).toList(frames) } }
+        }
+
+        assertTrue("corrupt delta event" in error.message.orEmpty())
+        assertTrue(
+            generateSequence<Throwable>(error) { it.cause }.any {
+                "before snapshot" in it.message.orEmpty()
+            }
+        )
+        assertEquals(1, frames.size)
+        assertEquals(2, server.requestCount)
     }
 
     @Test
@@ -81,7 +136,7 @@ class KeyClientSseTest : WireTestHost() {
             }
         }
 
-        assertTrue("corrupt frame" in error.message!!)
+        assertTrue("corrupt unnamed event" in error.message!!)
         // A reconnect would have asked the host again within the first 250 ms backoff.
         Thread.sleep(300)
         assertEquals(1, server.requestCount)
@@ -103,7 +158,7 @@ class KeyClientSseTest : WireTestHost() {
 
     @Test
     fun `a 404 after frames ends the flow as complete`() {
-        server.enqueue(sse(frame(userEntry("e1", "hello"))))
+        server.enqueue(transcriptSse(snapshot(userEntry(1, "hello"))))
         server.enqueue(MockResponse().setResponseCode(404).setBody("no such conversation"))
 
         val frames = runBlocking {

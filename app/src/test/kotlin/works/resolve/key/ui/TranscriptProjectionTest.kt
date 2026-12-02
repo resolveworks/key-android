@@ -13,6 +13,7 @@ import works.resolve.key.net.ConversationRecord
 import works.resolve.key.net.ConversationView
 import works.resolve.key.net.EntryRecord
 import works.resolve.key.net.Frame
+import works.resolve.key.net.Stats
 import works.resolve.key.net.WireContent
 import works.resolve.key.net.WireMessage
 
@@ -20,9 +21,9 @@ class TranscriptProjectionTest {
 
     @Test
     fun `the human's words become one bubble`() {
-        val rows = projectTranscript(frame(listOf(user("e1", "fix the login bug"))))
+        val rows = projectTranscript(frame(listOf(user(1, "fix the login bug"))))
 
-        assertEquals(listOf(TranscriptRow.User("e1:0", "fix the login bug")), rows)
+        assertEquals(listOf(TranscriptRow.User("1:0", "fix the login bug")), rows)
     }
 
     @Test
@@ -31,7 +32,7 @@ class TranscriptProjectionTest {
             frame(
                 listOf(
                     assistant(
-                        "e2",
+                        2,
                         thinking("Where does login live?"),
                         text("Let me look at the routes."),
                         call("call_1", "read", "src/routes/login.ts")
@@ -43,7 +44,7 @@ class TranscriptProjectionTest {
         assertEquals(
             listOf(
                 TranscriptRow.Assistant(
-                    key = "e2:0",
+                    key = "2:0",
                     blocks = listOf(
                         AssistantBlock.Thinking("Where does login live?"),
                         AssistantBlock.Text("Let me look at the routes."),
@@ -61,20 +62,20 @@ class TranscriptProjectionTest {
             frame(
                 listOf(
                     assistant(
-                        "e2",
+                        2,
                         text("Looking."),
                         call("call_1", "read", "src/routes/login.ts")
                     ),
-                    result("e3", "call_1", "read", "src/routes/login.ts: 120 lines")
+                    result(3, "call_1", "read", "src/routes/login.ts: 120 lines")
                 )
             )
         )
 
         assertEquals(
             listOf(
-                TranscriptRow.Assistant("e2:0", listOf(AssistantBlock.Text("Looking."))),
+                TranscriptRow.Assistant("2:0", listOf(AssistantBlock.Text("Looking."))),
                 TranscriptRow.ToolResult(
-                    key = "e3:0",
+                    key = "3:0",
                     name = "read",
                     detail = "src/routes/login.ts",
                     text = "src/routes/login.ts: 120 lines",
@@ -88,7 +89,7 @@ class TranscriptProjectionTest {
     @Test
     fun `a failed tool result wears the error tint`() {
         val rows = projectTranscript(
-            frame(listOf(result("e3", "call_2", "shell", "command failed", isError = true)))
+            frame(listOf(result(3, "call_2", "shell", "command failed", isError = true)))
         )
 
         val result = rows.single() as TranscriptRow.ToolResult
@@ -102,9 +103,10 @@ class TranscriptProjectionTest {
         val rows = projectTranscript(
             frame(
                 listOf(
-                    EntryRecord("e4", "pi.reset"),
+                    EntryRecord(4, 3, "pi.reset"),
                     EntryRecord(
-                        "e5",
+                        5,
+                        3,
                         "pi.compaction",
                         listOf(WireMessage.User(JsonPrimitive("so far")))
                     )
@@ -114,8 +116,8 @@ class TranscriptProjectionTest {
 
         assertEquals(
             listOf(
-                TranscriptRow.Note("e4", "context reset"),
-                TranscriptRow.Note("e5", "compacted")
+                TranscriptRow.Note("4", "context reset"),
+                TranscriptRow.Note("5", "compacted")
             ),
             rows
         )
@@ -125,7 +127,7 @@ class TranscriptProjectionTest {
     fun `the live partial is appended after the settled rows and a silent one still draws`() {
         val rows = projectTranscript(
             frame(
-                entries = listOf(user("e1", "fix the login bug")),
+                entries = listOf(user(1, "fix the login bug")),
                 docs = mapOf("pi.live" to liveDoc("partial answer"))
             )
         )
@@ -159,13 +161,13 @@ class TranscriptProjectionTest {
             frame(
                 listOf(
                     assistant(
-                        "e1",
+                        1,
                         text("half a"),
                         stopReason = "error",
                         errorMessage = "overloaded"
                     ),
-                    assistant("e2", text("half b"), stopReason = "aborted"),
-                    assistant("e3", text("half c"), stopReason = "length")
+                    assistant(2, text("half b"), stopReason = "aborted"),
+                    assistant(3, text("half c"), stopReason = "length")
                 )
             )
         )
@@ -193,13 +195,14 @@ class TranscriptProjectionTest {
             frame(
                 listOf(
                     EntryRecord(
-                        "e1",
+                        1,
+                        3,
                         "pi.system",
                         listOf(WireMessage.System(JsonPrimitive("prompt")))
                     ),
-                    user("e2", "   "),
-                    assistant("e3"),
-                    EntryRecord("e4", "application.note")
+                    user(2, "   "),
+                    assistant(3),
+                    EntryRecord(4, 3, "application.note")
                 )
             )
         )
@@ -217,28 +220,30 @@ class TranscriptProjectionTest {
         assertEquals("?", contextLabel(1_000, 0))
     }
 
-    private fun user(id: String, text: String): EntryRecord =
-        EntryRecord(id, "pi.user", listOf(WireMessage.User(JsonPrimitive(text))))
+    private fun user(id: Long, text: String): EntryRecord =
+        EntryRecord(id, 3, "pi.user", listOf(WireMessage.User(JsonPrimitive(text))))
 
     private fun assistant(
-        id: String,
+        id: Long,
         vararg content: WireContent,
         stopReason: String? = null,
         errorMessage: String? = null
     ): EntryRecord = EntryRecord(
         id,
+        3,
         "pi.assistant",
         listOf(WireMessage.Assistant(content.toList(), stopReason, errorMessage))
     )
 
     private fun result(
-        id: String,
+        id: Long,
         callId: String,
         name: String,
         output: String,
         isError: Boolean = false
     ): EntryRecord = EntryRecord(
         id,
+        3,
         "pi.tool-result",
         listOf(
             WireMessage.ToolResult(
@@ -260,7 +265,8 @@ class TranscriptProjectionTest {
     private fun frame(
         entries: List<EntryRecord>,
         docs: Map<String, JsonElement> = emptyMap()
-    ): Frame = Frame(ConversationView(ConversationRecord(3), entries, docs), null, 0)
+    ): Frame =
+        Frame(ConversationView(ConversationRecord(3), entries, docs), Stats(contextWindow = 0), 0)
 
     private fun liveDoc(text: String, thinking: String? = "still going"): JsonElement =
         buildJsonObject {

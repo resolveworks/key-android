@@ -59,6 +59,7 @@ internal fun TranscriptScreen(
     streaming: Boolean,
     banner: Banner?,
     onBack: () -> Unit,
+    onLoadHistory: (LongRange) -> Unit,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onAbort: () -> Unit,
@@ -66,13 +67,14 @@ internal fun TranscriptScreen(
     onDismissError: () -> Unit
 ) {
     val frame = transcript.frame
-    val rows = remember(frame) { frame?.let(::projectTranscript).orEmpty() }
+    val rows = remember(frame, transcript.history) {
+        frame?.let { projectTranscript(it, transcript.history) }.orEmpty()
+    }
     val listState = rememberLazyListState()
     val cwd = frame?.view?.let(KeyDocs::agent)?.cwd ?: summary?.cwd
 
-    // The transcript only grows, so following it means staying at its end — unless the reader
-    // scrolled up, whom new content must not yank back down.
-    LaunchedEffect(rows) {
+    // Follow the live tail, not insertions above it from paged history.
+    LaunchedEffect(rows.lastOrNull()) {
         if (rows.isNotEmpty() && listState.atEnd()) listState.scrollToItem(rows.lastIndex)
     }
 
@@ -90,7 +92,7 @@ internal fun TranscriptScreen(
                 title = {
                     Column {
                         Text(
-                            text = summary?.label
+                            text = summary?.title
                                 ?: stringResource(R.string.conversation, transcript.conversationId),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -134,11 +136,13 @@ internal fun TranscriptScreen(
                         )
                     }
                 }
-                items(rows, key = { it.key }) { row -> TranscriptRowView(row) }
+                items(rows, key = { it.key }) { row ->
+                    TranscriptRowView(row, transcript.loadingHistory, onLoadHistory)
+                }
             }
             TranscriptFooter(
                 view = frame?.view,
-                stats = transcript.stats,
+                stats = frame?.stats,
                 contextTokens = frame?.contextTokens,
                 streaming = streaming
             )
@@ -155,7 +159,11 @@ internal fun TranscriptScreen(
 }
 
 @Composable
-private fun TranscriptRowView(row: TranscriptRow) {
+private fun TranscriptRowView(
+    row: TranscriptRow,
+    loadingHistory: Boolean,
+    onLoadHistory: (LongRange) -> Unit
+) {
     when (row) {
         is TranscriptRow.User -> Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -188,8 +196,8 @@ private fun TranscriptRowView(row: TranscriptRow) {
                         ToolBox(
                             name = block.name,
                             detail = block.detail,
-                            output = null,
-                            pending = true
+                            output = block.output,
+                            status = block.status
                         )
 
                     is AssistantBlock.Failure -> Text(
@@ -215,20 +223,35 @@ private fun TranscriptRowView(row: TranscriptRow) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+
+        is TranscriptRow.HistoryGap -> TextButton(
+            onClick = { onLoadHistory(row.bounds) },
+            enabled = !loadingHistory,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                stringResource(
+                    if (row.bounds.first ==
+                        0L
+                    ) {
+                        R.string.load_older
+                    } else {
+                        R.string.load_missing
+                    }
+                )
+            )
+        }
     }
 }
 
-/**
- * One tool call: the tool and the argument naming it, and what it returned once it has. A call
- * still running says so instead of showing output; a failed one wears the error tint.
- */
+/** Show live output as it arrives, or the result and its error tint once settled. */
 @Composable
 private fun ToolBox(
     name: String,
     detail: String?,
     output: String?,
     isError: Boolean = false,
-    pending: Boolean = false
+    status: String? = null
 ) {
     Surface(
         color = if (isError) {
@@ -260,9 +283,15 @@ private fun ToolBox(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (pending) {
+                if (status != null) {
                     Text(
-                        text = stringResource(R.string.running),
+                        text = if (status ==
+                            "running"
+                        ) {
+                            stringResource(R.string.running)
+                        } else {
+                            status
+                        },
                         modifier = Modifier.padding(start = 6.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

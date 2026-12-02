@@ -46,6 +46,7 @@ fun KeyApp(viewModel: KeyViewModel) {
                 streaming = state.streaming(transcript.conversationId),
                 banner = state.banner,
                 onBack = viewModel::close,
+                onLoadHistory = viewModel::loadHistory,
                 onDraftChange = viewModel::editDraft,
                 onSend = viewModel::send,
                 onAbort = viewModel::abort,

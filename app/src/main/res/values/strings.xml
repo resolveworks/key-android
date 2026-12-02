@@ -17,6 +17,8 @@
     <string name="conversation">Conversation #%1$d</string>
     <string name="connecting_transcript">connecting…</string>
     <string name="empty_transcript">empty transcript</string>
+    <string name="load_older">Load older entries</string>
+    <string name="load_missing">Load missing entries</string>
     <string name="running">running</string>
     <string name="composer_placeholder">Message key…</string>
     <string name="send">Send</string>

@@ -39,6 +39,11 @@ sealed interface TranscriptRow {
 
     /** Where the context was reset or compacted. */
     data class Note(override val key: String, val text: String) : TranscriptRow
+
+    /** A bounded region of settled history the client hasn't read. */
+    data class HistoryGap(val bounds: LongRange) : TranscriptRow {
+        override val key: String get() = "history:${bounds.first}"
+    }
 }
 
 /** One block of an assistant message, in the order the model wrote it. */
@@ -49,26 +54,50 @@ sealed interface AssistantBlock {
     data class Thinking(val text: String) : AssistantBlock
 
     /** A call whose result has not landed: still running on the host. */
-    data class RunningCall(val name: String, val detail: String?) : AssistantBlock
+    data class RunningCall(
+        val name: String,
+        val detail: String?,
+        val output: String? = null,
+        val status: String = "running"
+    ) : AssistantBlock
 
     /** The message ended in something other than an answer. */
     data class Failure(val text: String) : AssistantBlock
 }
 
-/**
- * The rows one frame draws: the settled entries in host order, then the answer still being
- * written. A kind the transcript does not draw — pi.system, application kinds — draws nothing.
- */
-fun projectTranscript(frame: Frame): List<TranscriptRow> {
-    val calls = callIndex(frame.view.entries)
-    val rows = frame.view.entries.flatMap { entry -> entryRows(entry, calls) }.toMutableList()
-    val live = KeyDocs.live(frame.view)?.generation?.message
-    if (live != null) {
-        val blocks = blocksOf(live.content, null, live.errorMessage, calls, live = true)
-        if (blocks.isNotEmpty()) rows += TranscriptRow.Assistant(LIVE_KEY, blocks, live = true)
+/** Draw the settled history in ID order, then the live state from the current frame. */
+fun projectTranscript(frame: Frame, history: TranscriptHistory? = null): List<TranscriptRow> =
+    buildList {
+        val entries = history?.entries?.values ?: frame.view.entries
+        val live = KeyDocs.live(frame.view)
+        val calls = callIndex(entries, live?.tools.orEmpty())
+        val gaps = history?.gaps.orEmpty()
+        var next = 0
+        for (entry in entries) {
+            while (next < gaps.size && gaps[next].last < entry.id) {
+                add(TranscriptRow.HistoryGap(gaps[next++]))
+            }
+            addAll(entryRows(entry, calls))
+        }
+        while (next < gaps.size) add(TranscriptRow.HistoryGap(gaps[next++]))
+        val draft = live?.generation?.message
+        if (draft != null) {
+            val blocks = blocksOf(draft.content, null, draft.errorMessage, calls, live = true)
+            add(TranscriptRow.Assistant(LIVE_KEY, blocks, live = true))
+        }
+        // The slot can outlive the window that contained its assistant message.
+        val draftCalls = draft?.content.orEmpty().filterIsInstance<WireContent.ToolCallBlock>()
+            .map { it.id }
+        val unanchored = calls.live.values.filter {
+            it.callId !in calls.details && it.callId !in calls.answered && it.callId !in draftCalls
+        }
+        if (unanchored.isNotEmpty()) {
+            val blocks = unanchored.map {
+                AssistantBlock.RunningCall(it.name, null, it.output, it.status)
+            }
+            add(TranscriptRow.Assistant("live-tools", blocks, live = true))
+        }
     }
-    return rows
-}
 
 /** Compact token counts the footer writes: 812, 6.4k, 21k, 1.3M. */
 fun tokens(count: Long): String = when {
@@ -124,9 +153,9 @@ private fun entryRows(entry: EntryRecord, calls: Calls): List<TranscriptRow> = w
             )
         }
 
-    "pi.reset" -> listOf(TranscriptRow.Note(entry.id, "context reset"))
+    "pi.reset" -> listOf(TranscriptRow.Note(entry.id.toString(), "context reset"))
 
-    "pi.compaction" -> listOf(TranscriptRow.Note(entry.id, "compacted"))
+    "pi.compaction" -> listOf(TranscriptRow.Note(entry.id.toString(), "compacted"))
 
     else -> emptyList()
 }
@@ -150,7 +179,13 @@ private fun blocksOf(
             is WireContent.ToolCallBlock -> if (block.id in calls.answered) {
                 null
             } else {
-                AssistantBlock.RunningCall(block.name, detail(block.arguments))
+                val slot = calls.live[block.id]
+                AssistantBlock.RunningCall(
+                    slot?.name ?: block.name,
+                    detail(block.arguments),
+                    slot?.output,
+                    slot?.status ?: "running"
+                )
             }
 
             is WireContent.ImageBlock -> null
@@ -170,9 +205,13 @@ private fun failure(stopReason: String?, errorMessage: String?): String? = when 
 }
 
 /** What a tool call is known by: the argument naming it, and whether its result has landed. */
-private class Calls(val details: Map<String, String?>, val answered: Set<String>)
+private class Calls(
+    val details: Map<String, String?>,
+    val answered: Set<String>,
+    val live: Map<String, KeyDocs.LiveTool>
+)
 
-private fun callIndex(entries: List<EntryRecord>): Calls {
+private fun callIndex(entries: Collection<EntryRecord>, tools: List<KeyDocs.LiveTool>): Calls {
     val details = mutableMapOf<String, String?>()
     val answered = mutableSetOf<String>()
     for (message in entries.flatMap { it.model.orEmpty() }) {
@@ -186,7 +225,7 @@ private fun callIndex(entries: List<EntryRecord>): Calls {
             else -> Unit
         }
     }
-    return Calls(details, answered)
+    return Calls(details, answered, tools.associateBy { it.callId })
 }
 
 /** The argument a call is best named by: its command, its path, its pattern, else its first string. */
@@ -203,7 +242,7 @@ private fun detail(arguments: JsonElement): String? {
 private fun JsonObject.string(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(String::isNotEmpty)
 
-private fun key(entryId: String, index: Int): String = "$entryId:$index"
+private fun key(entryId: Long, index: Int): String = "$entryId:$index"
 
 private val NAMING_ARGUMENTS = listOf("command", "path", "pattern")
 private val WHITESPACE = Regex("\\s+")

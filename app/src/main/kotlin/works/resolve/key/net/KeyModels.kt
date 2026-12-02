@@ -24,8 +24,9 @@ val KeyJson: Json = Json { ignoreUnknownKeys = true }
 @Serializable
 data class Summary(
     val id: Long,
-    /** The prompt that started the conversation. */
-    val label: String,
+    /** The opening prompt line or the delegation description. */
+    val title: String,
+    val role: String,
     /** The directory it runs in, unset until the conversation is configured. */
     val cwd: String? = null,
     /** Steps below the conversation whose task created it: 0 for a cascade's kickoff. */
@@ -33,7 +34,7 @@ data class Summary(
     /** This conversation's own run is in flight. */
     val streaming: Boolean,
     /** The cascade stopped here, the next move is the human's, and no one has looked since. */
-    val attention: Boolean = false
+    val attention: Boolean
 )
 
 /** What a view cannot say: the branch, and the context window it spends. */
@@ -44,20 +45,18 @@ data class Stats(
     val contextWindow: Long
 )
 
-/**
- * One frame of a transcript stream: the whole view, the stats, and the context it carries. The
- * host sends stats only when the place or model changed — a later frame's silence is the last
- * stats still standing — while the context size changes with every turn.
- */
+/** The complete transcript state published after a snapshot or an applied delta. */
 @Serializable
-data class Frame(val view: ConversationView, val stats: Stats? = null, val contextTokens: Long)
+data class Frame(val view: ConversationView, val stats: Stats, val contextTokens: Long)
 
 /** One conversation as the host mounts it: the record, the raw entries, the built-in docs. */
 @Serializable
 data class ConversationView(
     val conversation: ConversationRecord,
     val entries: List<EntryRecord>,
-    val docs: Map<String, JsonElement>
+    val docs: Map<String, JsonElement>,
+    /** The entry immediately preceding this window, absent at the start of history. */
+    val before: Long? = null
 )
 
 /** Owner and creator edges are unread by the UI: the id is all of the record it reads. */
@@ -70,11 +69,16 @@ data class ConversationRecord(val id: Long)
  */
 @Serializable
 data class EntryRecord(
-    val id: String,
+    val id: Long,
+    val conversationId: Long,
     val kind: String,
     /** Messages contributed to model context; absent for bookkeeping entries, e.g. a plain reset. */
     val model: List<WireMessage>? = null
 )
+
+/** The route accepts ID bounds, not a cursor. Its `next` only signals that more entries exist. */
+@Serializable
+internal data class EntryPage(val items: List<EntryRecord>, val next: JsonObject? = null)
 
 /**
  * One message of an entry's model payload, keyed by role. Only what the UI reads is mirrored; the
@@ -181,7 +185,18 @@ object KeyDocs {
 
     /** pi.live: the run in flight — the run, its tool round, and the answer still being written. */
     @Serializable
-    data class LiveDoc(val generation: LiveGeneration? = null)
+    data class LiveDoc(
+        val generation: LiveGeneration? = null,
+        val tools: List<LiveTool> = emptyList()
+    )
+
+    @Serializable
+    data class LiveTool(
+        val callId: String,
+        val name: String,
+        val status: String,
+        val output: String? = null
+    )
 
     @Serializable
     data class LiveGeneration(val message: PartialAssistant? = null)

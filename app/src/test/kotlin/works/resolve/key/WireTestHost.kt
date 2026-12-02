@@ -2,7 +2,6 @@ package works.resolve.key
 
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -11,12 +10,10 @@ import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import works.resolve.key.net.KeyClient
-import works.resolve.key.net.KeyJson
 
 /**
  * The one MockWebServer host the wire tests run against: a real socket, a real [KeyClient], and
- * the bodies as the host really sends them. The post and stream tests extend this; the view model
- * test keeps its own copy because it answers through a dispatcher rather than a queue.
+ * the bodies as the host really sends them. The view model tests use the same event builders, with a dispatcher rather than a queue.
  */
 abstract class WireTestHost {
 
@@ -33,27 +30,37 @@ abstract class WireTestHost {
     fun stopHost() {
         server.shutdown()
     }
+}
 
-    /** One SSE response carrying these frames, data-only framing, whose body then ends. */
-    protected fun sse(vararg frames: String): MockResponse = MockResponse()
-        .setResponseCode(200)
-        .setHeader("Content-Type", "text/event-stream")
-        .setBody(frames.joinToString("") { "data: $it\n\n" })
+internal fun sse(vararg frames: String): MockResponse = sseResponse(
+    frames.joinToString("") { "data: $it\n\n" }
+)
 
-    /** One summaries frame: the ids stand for whole snapshots. Single-line, as SSE data must be. */
-    protected fun summaries(vararg ids: Long): String = ids.joinToString(",", "[", "]") { id ->
-        buildJsonObject {
-            put("id", id)
-            put("label", "label $id")
-            put("cwd", "/home/johan/Projects/key")
-            put("depth", 0)
-            put("streaming", false)
-            put("attention", false)
-        }.toString()
-    }
+internal fun transcriptSse(vararg events: Pair<String, String>): MockResponse = sseResponse(
+    events.joinToString("") { (event, data) -> "event: $event\ndata: $data\n\n" }
+)
 
-    protected fun userEntry(id: String, text: String): JsonObject = buildJsonObject {
+private fun sseResponse(body: String): MockResponse = MockResponse()
+    .setResponseCode(200)
+    .setHeader("Content-Type", "text/event-stream")
+    .setBody(body)
+
+internal fun summaries(vararg ids: Long): String = ids.joinToString(",", "[", "]") { id ->
+    buildJsonObject {
         put("id", id)
+        put("title", "title $id")
+        put("role", "root")
+        put("cwd", "/home/johan/Projects/key")
+        put("depth", 0)
+        put("streaming", false)
+        put("attention", false)
+    }.toString()
+}
+
+internal fun userEntry(id: Long, text: String, conversationId: Long = 3): JsonObject =
+    buildJsonObject {
+        put("id", id)
+        put("conversationId", conversationId)
         put("kind", "pi.user")
         put(
             "model",
@@ -68,22 +75,28 @@ abstract class WireTestHost {
         )
     }
 
-    /** One transcript frame; the host omits the stats on frames where place and model held. */
-    protected fun frame(vararg entries: JsonObject, stats: Boolean = true): String =
-        KeyJson.encodeToString(
-            buildJsonObject {
-                put(
-                    "view",
-                    buildJsonObject {
-                        put("conversation", buildJsonObject { put("id", 3) })
-                        put("entries", JsonArray(entries.toList()))
-                        put("docs", buildJsonObject { })
-                    }
-                )
-                if (stats) {
-                    put("stats", buildJsonObject { put("contextWindow", 100000) })
-                }
-                put("contextTokens", if (stats) 12000 else 420)
-            }
-        )
-}
+internal fun snapshot(
+    vararg entries: JsonObject,
+    conversationId: Long = 3,
+    before: Long? = null,
+    contextTokens: Long = 12000,
+    branch: String? = null
+): Pair<String, String> = "snapshot" to buildJsonObject {
+    put(
+        "view",
+        buildJsonObject {
+            put("conversation", buildJsonObject { put("id", conversationId) })
+            put("entries", JsonArray(entries.toList()))
+            put("docs", buildJsonObject { })
+            before?.let { put("before", it) }
+        }
+    )
+    put(
+        "stats",
+        buildJsonObject {
+            put("contextWindow", 100000)
+            branch?.let { put("branch", it) }
+        }
+    )
+    put("contextTokens", contextTokens)
+}.toString()

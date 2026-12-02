@@ -4,6 +4,9 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -13,17 +16,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -32,11 +34,17 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import works.resolve.key.data.SettingsRepository
 import works.resolve.key.net.KeyClient
+import works.resolve.key.snapshot
+import works.resolve.key.sse
+import works.resolve.key.summaries
+import works.resolve.key.transcriptSse
+import works.resolve.key.userEntry
 
 /**
  * The view model over the real client and a real socket: what it does with the frames the host
  * sends, and what it refuses to do with the ones it does not.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class KeyViewModelTest {
 
     @get:Rule
@@ -87,7 +95,7 @@ class KeyViewModelTest {
 
     @Test
     fun `a saved host lists the conversations its summaries frame carries`() {
-        reply = { path -> if (path == "/api/conversations") sse(summaries()) else missing() }
+        reply = { path -> if (path == "/api/conversations") sse(summaries(7)) else missing() }
         runBlocking { settings.setHostUrl(server.url("/").toString()) }
 
         val viewModel = newViewModel()
@@ -116,11 +124,11 @@ class KeyViewModelTest {
     fun `the transcript keeps the stats a later frame omits and follows the context`() {
         reply = { path ->
             when {
-                path == "/api/conversations" -> sse(summaries())
+                path == "/api/conversations" -> sse(summaries(7))
 
-                path == "/api/conversations/3" -> sse(
-                    frame(contextTokens = 12000),
-                    frame(contextTokens = 420, stats = false)
+                path == "/api/conversations/3" -> transcriptSse(
+                    snapshot(contextTokens = 12000),
+                    "delta" to """{"ops":[],"contextTokens":420}"""
                 )
 
                 else -> missing()
@@ -133,16 +141,97 @@ class KeyViewModelTest {
         viewModel.open(3)
 
         val state = viewModel.await { it.transcript?.frame?.contextTokens == 420L }
-        assertEquals(100000L, state.transcript!!.stats?.contextWindow)
-        assertEquals(420L, state.transcript!!.frame!!.contextTokens)
+        assertEquals(100000L, state.transcript!!.frame!!.stats.contextWindow)
+    }
+
+    @Test
+    fun `paged history is displayed without changing the streamed window`() {
+        val entry = userEntry(15, "earlier")
+        reply = { path ->
+            when {
+                path == "/api/conversations" -> sse(summaries(3))
+
+                path == "/api/conversations/3" -> transcriptSse(
+                    snapshot(userEntry(20, "now"), before = 15)
+                )
+
+                path.startsWith("/api/conversations/3/entries?") ->
+                    MockResponse().setBody("""{"items":[$entry]}""")
+
+                else -> missing()
+            }
+        }
+        runBlocking { settings.setHostUrl(server.url("/").toString()) }
+        val viewModel = newViewModel()
+        viewModel.await { it.summaries != null }
+        viewModel.open(3)
+        val open = viewModel.await { it.transcript?.frame != null }.transcript!!
+        assertEquals(listOf(0L..15L), open.history.gaps)
+
+        viewModel.loadHistory(open.history.gaps.single())
+
+        val loaded = viewModel.await {
+            it.transcript?.history?.gaps?.isEmpty() == true
+        }.transcript!!
+        assertEquals(listOf(20L), loaded.frame!!.view.entries.map { it.id })
+        assertEquals(listOf(15L, 20L), loaded.history.entries.keys.toList())
+        val request = requests.single { it.path.orEmpty().contains("/entries?") }
+        assertEquals("GET", request.method)
+        assertEquals("0", request.requestUrl!!.queryParameter("minEntryId"))
+        assertEquals("15", request.requestUrl!!.queryParameter("maxEntryId"))
+        assertEquals("50", request.requestUrl!!.queryParameter("limit"))
+        assertEquals("descending", request.requestUrl!!.queryParameter("order"))
+    }
+
+    @Test
+    fun `a page from a closed transcript cannot update a new watch of the same ID`() {
+        val requested = CountDownLatch(1)
+        val reopened = AtomicBoolean()
+        reply = { path ->
+            when {
+                path == "/api/conversations" -> sse(summaries(3))
+
+                path == "/api/conversations/3" -> if (reopened.get()) {
+                    transcriptSse(snapshot(userEntry(40, "reopened"), before = 30))
+                } else {
+                    transcriptSse(snapshot(userEntry(20, "opening"), before = 15))
+                }
+
+                path.startsWith("/api/conversations/3/entries?") -> {
+                    requested.countDown()
+                    MockResponse().setBody("""{"items":[${userEntry(15, "abandoned page")}]}""")
+                        .setBodyDelay(500, TimeUnit.MILLISECONDS)
+                }
+
+                else -> missing()
+            }
+        }
+        runBlocking { settings.setHostUrl(server.url("/").toString()) }
+        val viewModel = newViewModel()
+        viewModel.await { it.summaries != null }
+        viewModel.open(3)
+        val first = viewModel.await { it.transcript?.frame?.view?.before == 15L }.transcript!!
+        viewModel.loadHistory(first.history.gaps.single())
+        assertTrue(requested.await(5, TimeUnit.SECONDS))
+
+        viewModel.close()
+        reopened.set(true)
+        viewModel.open(3)
+        viewModel.await { it.transcript?.frame?.view?.before == 30L }
+        runBlocking { delay(600) }
+
+        val latest = viewModel.uiState.value.transcript!!
+        assertEquals(listOf(40L), latest.history.entries.keys.toList())
+        assertEquals(listOf(0L..30L), latest.history.gaps)
+        assertFalse(latest.loadingHistory)
     }
 
     @Test
     fun `a message the host refuses leaves the draft typed`() {
         reply = { path ->
             when {
-                path == "/api/conversations" -> sse(summaries())
-                path == "/api/conversations/3" -> sse(frame(contextTokens = 12000))
+                path == "/api/conversations" -> sse(summaries(7))
+                path == "/api/conversations/3" -> transcriptSse(snapshot())
                 else -> MockResponse().setResponseCode(500).setBody("no conversation model")
             }
         }
@@ -159,7 +248,7 @@ class KeyViewModelTest {
         val state = viewModel.await { it.banner != null }
         assertTrue("no conversation model" in state.banner!!.message)
         assertEquals("and another thing", state.transcript!!.draft)
-        assertFalse(state.transcript!!.sending)
+        assertFalse(state.transcript.sending)
     }
 
     @Test
@@ -174,9 +263,11 @@ class KeyViewModelTest {
                 path == "/api/run" ->
                     MockResponse().setResponseCode(202).setBody("""{"conversation":42}""")
 
-                path.startsWith("/api/conversations/") -> sse(frame(contextTokens = 0))
+                path.startsWith(
+                    "/api/conversations/"
+                ) -> transcriptSse(snapshot(conversationId = 42, contextTokens = 0))
 
-                else -> sse(summaries())
+                else -> sse(summaries(7))
             }
         }
         runBlocking { settings.setHostUrl(server.url("/").toString()) }
@@ -212,30 +303,4 @@ class KeyViewModelTest {
 
     private fun missing(): MockResponse =
         MockResponse().setResponseCode(404).setBody("no such conversation")
-
-    private fun sse(vararg frames: String): MockResponse = MockResponse()
-        .setResponseCode(200)
-        .setHeader("Content-Type", "text/event-stream")
-        .setBody(frames.joinToString("") { "data: $it\n\n" })
-
-    // One frame is one `data:` line, so this literal must hold no newline: a continuation line
-    // is not a data line and the SSE reader drops it, leaving JSON that will not decode.
-    private fun summaries(): String =
-        """[{"id":7,"label":"fix the login bug","cwd":"/home/johan/Projects/key","depth":0,"streaming":false,"attention":false}]"""
-
-    private fun frame(contextTokens: Long, stats: Boolean = true): String {
-        val json = buildJsonObject {
-            put(
-                "view",
-                buildJsonObject {
-                    put("conversation", buildJsonObject { put("id", 3) })
-                    put("entries", JsonArray(emptyList()))
-                    put("docs", buildJsonObject { })
-                }
-            )
-            if (stats) put("stats", buildJsonObject { put("contextWindow", 100000) })
-            put("contextTokens", contextTokens)
-        }
-        return json.toString()
-    }
 }

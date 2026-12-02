@@ -73,9 +73,26 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
         post("/api/conversations/$conversationId/abort", "")
     }
 
-    /** Every transcript list snapshot: the first frame is the whole list, every later frame replaces it. */
-    fun summaries(): Flow<List<Summary>> =
-        frames("/api/conversations") { text -> KeyJson.decodeFromString<List<Summary>>(text) }
+    /** Every list event replaces the whole list. */
+    fun summaries(): Flow<List<Summary>> = frames("/api/conversations") {
+        { _, data -> KeyJson.decodeFromString<List<Summary>>(data) }
+    }
+
+    /** Read a page of settled history inside inclusive entry ID bounds, newest first. */
+    internal suspend fun entries(id: Long, bounds: LongRange, limit: Int): EntryPage {
+        val url = "$base/api/conversations/$id/entries".toHttpUrl().newBuilder()
+            .addQueryParameter("limit", limit.toString())
+            .addQueryParameter("minEntryId", bounds.first.toString())
+            .addQueryParameter("maxEntryId", bounds.last.toString())
+            .addQueryParameter("order", "descending")
+            .build()
+        val body = execute(Request.Builder().url(url).build())
+        return try {
+            KeyJson.decodeFromString<EntryPage>(body)
+        } catch (error: IllegalArgumentException) {
+            throw KeyClientException("GET ${url.encodedPath}: invalid entry page", error)
+        }
+    }
 
     /**
      * One transcript's frames. A 404 before any frame means the conversation never existed, and
@@ -83,51 +100,44 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
      * serving is over, not missing — the flow then ends as completed.
      */
     fun conversation(id: Long): Flow<Frame> =
-        frames("/api/conversations/$id", terminal404 = true) { text ->
-            KeyJson.decodeFromString<Frame>(text)
-        }
+        frames("/api/conversations/$id", terminal404 = true) { TranscriptReplica()::read }
 
     /**
      * One POST answered: the 2xx body text. A refusal carries the host's body in the exception; an
      * unreachable host carries the IO failure. Nothing retries — a failed POST is the caller's.
      */
-    private suspend fun post(path: String, body: String): String {
-        val request = Request.Builder()
-            .url("$base$path")
-            .post(body.toRequestBody(jsonMediaType))
-            .build()
-        val response = try {
-            http.newCall(request).await()
+    private suspend fun post(path: String, body: String): String = execute(
+        Request.Builder().url("$base$path").post(body.toRequestBody(jsonMediaType)).build()
+    )
+
+    private suspend fun execute(request: Request): String {
+        val name = "${request.method} ${request.url.encodedPath}"
+        return try {
+            http.newCall(request).await { response ->
+                val answer = response.body.string()
+                if (!response.isSuccessful) {
+                    throw KeyClientException(
+                        "$name: HTTP ${response.code} $answer"
+                    )
+                }
+                answer
+            }
         } catch (failure: IOException) {
-            throw KeyClientException("POST $path: ${failure.message}", failure)
-        }
-        response.use {
-            val answer = it.body.string()
-            if (!it.isSuccessful) throw KeyClientException("POST $path: HTTP ${it.code} $answer")
-            return answer
+            throw KeyClientException("$name: ${failure.message}", failure)
         }
     }
 
-    /**
-     * One SSE endpoint as a flow of its frames. The host's SSE is data-only — no event names, no
-     * ids, and no keepalive data lines — so every `data:` line is one whole JSON frame, and comment
-     * pings are the reader's to skip. A dropped connection is the ordinary case (the host restarts
-     * on its own schedule, mid-stream included), so the flow never dies of it: it resubscribes,
-     * 250 ms doubling to a 5 s cap — a down host is asked politely, not hammered — with the pause
-     * reset by every connection that got as far as opening. A frame that does not decode is not a
-     * connection at all but invalid state: the watch fails with it. Only collection's cancellation
-     * ends the watch, closing the EventSource with it.
-     */
+    /** Reconnect transport drops with backoff and a fresh decoder; invalid events fail the watch. */
     private fun <T> frames(
         path: String,
         terminal404: Boolean = false,
-        decode: (String) -> T
+        decoder: () -> (String?, String) -> T
     ): Flow<T> = callbackFlow {
         launch {
             var emitted = false
             var backoffMs = RECONNECT_BASE_MS
             while (true) {
-                val end = connect(path, decode) { frame ->
+                val end = connect(path, decoder()) { frame ->
                     emitted = true
                     trySendBlocking(frame)
                 }
@@ -141,7 +151,12 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
                     return@launch
                 }
                 if (end is StreamEnd.Corrupt) {
-                    close(KeyClientException("stream $path: corrupt frame", end.cause))
+                    close(
+                        KeyClientException(
+                            "stream $path: corrupt ${end.event ?: "unnamed"} event",
+                            end.cause
+                        )
+                    )
                     return@launch
                 }
                 if (end is StreamEnd.Dropped && end.opened) backoffMs = RECONNECT_BASE_MS
@@ -159,7 +174,7 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
      */
     private suspend fun <T> connect(
         path: String,
-        decode: (String) -> T,
+        decode: (String?, String) -> T,
         onFrame: (T) -> Unit
     ): StreamEnd = suspendCancellableCoroutine { continuation ->
         var opened = false
@@ -176,13 +191,18 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
                     type: String?,
                     data: String
                 ) {
+                    if (!continuation.isActive) return
                     val frame = try {
-                        decode(data)
+                        decode(type, data)
                     } catch (error: Exception) {
                         // A frame that does not decode is invalid state; okhttp would swallow the
                         // throw into a plain onFailure and the flow would retry it forever, so it
                         // surfaces here, to fail the watch — and the connection with it.
-                        if (continuation.isActive) continuation.resume(StreamEnd.Corrupt(error))
+                        if (continuation.isActive) {
+                            continuation.resume(
+                                StreamEnd.Corrupt(type, error)
+                            )
+                        }
                         eventSource.cancel()
                         return
                     }
@@ -191,7 +211,7 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
 
                 override fun onClosed(eventSource: EventSource) {
                     if (continuation.isActive) {
-                        continuation.resume(StreamEnd.Dropped(null, null, opened))
+                        continuation.resume(StreamEnd.Dropped(null, opened))
                     }
                 }
 
@@ -201,7 +221,7 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
                     response: Response?
                 ) {
                     if (continuation.isActive) {
-                        continuation.resume(StreamEnd.Dropped(response?.code, t, opened))
+                        continuation.resume(StreamEnd.Dropped(response?.code, opened))
                     }
                 }
             }
@@ -214,27 +234,34 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
 private sealed interface StreamEnd {
 
     /** The stream ended or never opened: the ordinary end, and the reconnect rule's to answer. */
-    data class Dropped(val http: Int?, val cause: Throwable?, val opened: Boolean) : StreamEnd
+    data class Dropped(val http: Int?, val opened: Boolean) : StreamEnd
 
     /** A frame failed to decode: invalid state fails the watch instead of retrying it. */
-    data class Corrupt(val cause: Throwable) : StreamEnd
+    data class Corrupt(val event: String?, val cause: Throwable) : StreamEnd
 }
 
-/** One call, awaited; the caller's cancellation cancels it. */
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
-    enqueue(
-        object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                continuation.resumeWithException(e)
-            }
+/** Read on OkHttp's dispatcher; cancellation closes the call even mid-body. */
+private suspend fun <T> Call.await(read: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(e)
+                }
 
-            override fun onResponse(call: Call, response: Response) {
-                continuation.resume(response)
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use(read)
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                        return
+                    }
+                    continuation.resume(result)
+                }
             }
-        }
-    )
-    continuation.invokeOnCancellation { cancel() }
-}
+        )
+        continuation.invokeOnCancellation { cancel() }
+    }
 
 @Serializable
 private data class RunRequest(val prompt: String, val cwd: String)

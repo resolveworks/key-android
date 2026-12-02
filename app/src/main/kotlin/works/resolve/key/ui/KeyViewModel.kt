@@ -12,7 +12,6 @@ import works.resolve.key.data.SettingsRepository
 import works.resolve.key.net.Frame
 import works.resolve.key.net.KeyClient
 import works.resolve.key.net.KeyClientException
-import works.resolve.key.net.Stats
 import works.resolve.key.net.Summary
 
 /** Everything the app draws, immutable and moved only by the view model's intents. */
@@ -41,12 +40,12 @@ data class KeyUiState(
 /** A failure the banner shows, and whether the app can ask the host again for what failed. */
 data class Banner(val message: String, val retryable: Boolean = false)
 
-/** One open transcript: the last frame the host sent, and its composer. */
+/** One open transcript: the current replica projection, settled history, and its composer. */
 data class TranscriptState(
     val conversationId: Long,
     val frame: Frame? = null,
-    /** The last stats the host sent: it omits them on frames where the place and model held. */
-    val stats: Stats? = null,
+    val history: TranscriptHistory = TranscriptHistory(),
+    val loadingHistory: Boolean = false,
     val draft: String = "",
     /** A message is on its way; the draft leaves only once the host takes it. */
     val sending: Boolean = false
@@ -83,6 +82,8 @@ class KeyViewModel(
     private var client: KeyClient? = null
     private var summariesJob: Job? = null
     private var transcriptJob: Job? = null
+    private var historyJob: Job? = null
+    private var transcriptOwner: Any? = null
 
     init {
         viewModelScope.launch {
@@ -100,10 +101,16 @@ class KeyViewModel(
     /** Point the app at a host: a fresh summaries watch, and nothing left open from the old one. */
     private fun connect(hostUrl: String, next: KeyClient = clientFor(hostUrl)) {
         summariesJob?.cancel()
-        transcriptJob?.cancel()
+        stopTranscript()
         client = next
         _uiState.update {
-            it.copy(hostUrl = hostUrl, summaries = null, transcript = null, banner = null)
+            it.copy(
+                hostUrl = hostUrl,
+                summaries = null,
+                transcript = null,
+                newConversation = null,
+                banner = null
+            )
         }
         startSummaries()
     }
@@ -115,62 +122,75 @@ class KeyViewModel(
         summariesJob = viewModelScope.launch {
             try {
                 watching.summaries().collect { summaries ->
-                    _uiState.update { it.copy(summaries = summaries) }
+                    if (client === watching) _uiState.update { it.copy(summaries = summaries) }
                 }
             } catch (error: KeyClientException) {
-                fail(error, retryable = true)
+                if (client === watching) fail(error, retryable = true)
             }
         }
     }
 
     /** Open a conversation: its transcript streams in over the list. */
     fun open(conversationId: Long) {
-        _uiState.update { it.copy(banner = null) }
-        reopen(conversationId)
+        if (client == null) return
+        stopTranscript()
+        transcriptOwner = Any()
+        _uiState.update { it.copy(transcript = TranscriptState(conversationId), banner = null) }
+        startTranscript()
     }
 
-    /** Back to the list: the transcript's watch ends with it. */
+    /** Back to the list: the transcript's watch and any page request end with it. */
     fun close() {
-        transcriptJob?.cancel()
-        transcriptJob = null
+        stopTranscript()
         _uiState.update { it.copy(transcript = null, banner = null) }
     }
 
-    /** Re-ask for what a failed stream was watching: the summaries, and the open transcript. */
-    fun retry() {
-        if (client == null) return
-        _uiState.update { it.copy(banner = null) }
-        startSummaries()
-        _uiState.value.transcript?.conversationId?.let(::reopen)
+    private fun stopTranscript() {
+        transcriptOwner = null
+        transcriptJob?.cancel()
+        historyJob?.cancel()
     }
 
-    /** Watch one conversation: the stats stand until the host sends new ones, the context each frame. */
-    private fun reopen(conversationId: Long) {
+    /** Reopen the streams without discarding the transcript already read or the draft. */
+    fun retry() {
+        _uiState.update { it.copy(banner = null) }
+        startSummaries()
+        startTranscript()
+    }
+
+    private fun startTranscript() {
         val watching = client ?: return
+        val owner = transcriptOwner ?: return
+        val conversationId = _uiState.value.transcript?.conversationId ?: return
         transcriptJob?.cancel()
-        _uiState.update { it.copy(transcript = TranscriptState(conversationId)) }
         transcriptJob = viewModelScope.launch {
             try {
                 watching.conversation(conversationId).collect { frame ->
-                    _uiState.update { state ->
-                        val open = state.transcript
-                        // A frame that lands as the watch is cancelled must not reach the
-                        // transcript that replaced it.
-                        if (open?.conversationId != conversationId) {
-                            state
-                        } else {
-                            state.copy(
-                                transcript = open.copy(
-                                    frame = frame,
-                                    stats =
-                                        frame.stats ?: open.stats
-                                )
-                            )
-                        }
+                    updateTranscript(owner) { open ->
+                        open.copy(frame = frame, history = open.history.merge(frame.view))
                     }
                 }
             } catch (error: KeyClientException) {
-                fail(error, retryable = true)
+                if (transcriptOwner === owner) fail(error, retryable = true)
+            }
+        }
+    }
+
+    fun loadHistory(gap: LongRange) {
+        val watching = client ?: return
+        val owner = transcriptOwner ?: return
+        val open = _uiState.value.transcript ?: return
+        if (open.loadingHistory || gap !in open.history.gaps) return
+        updateTranscript(owner) { it.copy(loadingHistory = true) }
+        _uiState.update { it.copy(banner = null) }
+        historyJob = viewModelScope.launch {
+            try {
+                val page = watching.entries(open.conversationId, gap, limit = 50)
+                updateTranscript(owner) { it.copy(history = it.history.mergePage(gap, page)) }
+            } catch (error: KeyClientException) {
+                if (transcriptOwner === owner) fail(error)
+            } finally {
+                updateTranscript(owner) { it.copy(loadingHistory = false) }
             }
         }
     }
@@ -178,6 +198,7 @@ class KeyViewModel(
     /** Queue or steer the open conversation; the draft leaves only once the host takes it. */
     fun send() {
         val watching = client ?: return
+        val owner = transcriptOwner ?: return
         val transcript = _uiState.value.transcript ?: return
         val text = transcript.draft.trim()
         if (text.isEmpty() || transcript.sending) return
@@ -185,7 +206,7 @@ class KeyViewModel(
         viewModelScope.launch {
             try {
                 watching.message(transcript.conversationId, text)
-                updateTranscript(transcript.conversationId) { open ->
+                updateTranscript(owner) { open ->
                     // Typing done while the message flew stays; the sent words alone leave.
                     open.copy(
                         sending = false,
@@ -193,8 +214,8 @@ class KeyViewModel(
                     )
                 }
             } catch (error: KeyClientException) {
-                updateTranscript(transcript.conversationId) { it.copy(sending = false) }
-                fail(error)
+                updateTranscript(owner) { it.copy(sending = false) }
+                if (transcriptOwner === owner) fail(error)
             }
         }
     }
@@ -202,12 +223,13 @@ class KeyViewModel(
     /** Interrupt the open conversation's run, and nothing else about it. */
     fun abort() {
         val watching = client ?: return
+        val owner = transcriptOwner ?: return
         val conversationId = _uiState.value.transcript?.conversationId ?: return
         viewModelScope.launch {
             try {
                 watching.abort(conversationId)
             } catch (error: KeyClientException) {
-                fail(error)
+                if (transcriptOwner === owner) fail(error)
             }
         }
     }
@@ -261,11 +283,15 @@ class KeyViewModel(
         viewModelScope.launch {
             try {
                 val cwd = watching.resolveCwd(sheet.cwd.trim())
+                if (client !== watching) return@launch
                 val conversation = watching.run(sheet.prompt.trim(), cwd)
+                if (client !== watching) return@launch
                 settings.setLastCwd(cwd)
+                if (client !== watching) return@launch
                 _uiState.update { it.copy(newConversation = null, lastCwd = cwd, banner = null) }
-                reopen(conversation)
+                open(conversation)
             } catch (error: KeyClientException) {
+                if (client !== watching) return@launch
                 _uiState.update { state ->
                     val open = state.newConversation
                     state.copy(
@@ -308,18 +334,15 @@ class KeyViewModel(
         _uiState.update { it.copy(banner = null) }
     }
 
-    private fun updateTranscript(
-        conversationId: Long,
-        change: (TranscriptState) -> TranscriptState
-    ) {
+    private fun updateTranscript(owner: Any, change: (TranscriptState) -> TranscriptState) {
         _uiState.update { state ->
             val open = state.transcript
-            if (open?.conversationId !=
-                conversationId
+            if (transcriptOwner === owner &&
+                open != null
             ) {
-                state
-            } else {
                 state.copy(transcript = change(open))
+            } else {
+                state
             }
         }
     }

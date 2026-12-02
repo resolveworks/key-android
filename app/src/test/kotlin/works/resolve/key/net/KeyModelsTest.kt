@@ -20,16 +20,16 @@ class KeyModelsTest {
     @Test
     fun `a summaries frame decodes into the snapshot list`() {
         val frame = """
-            [{"id": 7, "label": "fix the login bug", "cwd": "/home/johan/Projects/key",
+            [{"id": 7, "title": "fix the login bug", "role": "root", "cwd": "/home/johan/Projects/key",
               "depth": 0, "streaming": true, "attention": true},
-             {"id": 9, "label": "run the tests", "depth": 1, "streaming": false, "attention": false}]
+             {"id": 9, "title": "run the tests", "role": "worker", "depth": 1, "streaming": false, "attention": false}]
         """.trimIndent()
 
         assertEquals(
             listOf(
-                Summary(7, "fix the login bug", "/home/johan/Projects/key", 0, true, true),
+                Summary(7, "fix the login bug", "root", "/home/johan/Projects/key", 0, true, true),
                 // A conversation nobody configured yet has no directory, and needs no attention.
-                Summary(9, "run the tests", null, 1, false, false)
+                Summary(9, "run the tests", "worker", null, 1, false, false)
             ),
             KeyJson.decodeFromString<List<Summary>>(frame)
         )
@@ -40,8 +40,8 @@ class KeyModelsTest {
         val frame = KeyJson.decodeFromString<Frame>(frameJson)
 
         assertEquals(7L, frame.view.conversation.id)
-        assertEquals("agent/wire", frame.stats?.branch)
-        assertEquals(200000L, frame.stats?.contextWindow)
+        assertEquals("agent/wire", frame.stats.branch)
+        assertEquals(200000L, frame.stats.contextWindow)
         assertEquals(12400L, frame.contextTokens)
 
         val assistant = frame.view.entries[0].model!!.single() as WireMessage.Assistant
@@ -117,7 +117,7 @@ class KeyModelsTest {
           "view": {
             "conversation": {"id": 7},
             "entries": [
-              {"id": "e0", "kind": "pi.assistant",
+              {"id": 80, "conversationId": 7, "kind": "pi.assistant",
                "model": [{
                  "role": "assistant",
                  "content": [
@@ -126,7 +126,7 @@ class KeyModelsTest {
                    {"type": "toolCall", "id": "call_1", "name": "read",
                     "arguments": {"path": "src/routes/login.ts"}}],
                  "stopReason": "toolUse"}]},
-              {"id": "e1", "kind": "pi.tool-result",
+              {"id": 81, "conversationId": 7, "kind": "pi.tool-result",
                "model": [{
                  "role": "toolResult", "toolCallId": "call_1", "toolName": "read",
                  "content": [{"type": "text", "text": "src/routes/login.ts: 120 lines"}],

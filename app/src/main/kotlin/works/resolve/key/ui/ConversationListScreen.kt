@@ -7,23 +7,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,6 +36,7 @@ import works.resolve.key.net.Summary
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ConversationListScreen(
+    listState: LazyListState,
     hostUrl: String?,
     summaries: List<Summary>?,
     banner: Banner?,
@@ -44,44 +46,39 @@ internal fun ConversationListScreen(
     onRetry: () -> Unit,
     onDismissError: () -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.app_name)) },
-                actions = {
-                    IconButton(onClick = onSettings) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = stringResource(R.string.host_settings)
-                        )
-                    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        TopAppBar(
+            title = { Text(stringResource(R.string.app_name), maxLines = 1) },
+            actions = {
+                TextButton(onClick = onNew, modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        stringResource(R.string.new_conversation),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onSettings) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = stringResource(R.string.host_settings)
+                    )
+                }
+            }
+        )
+        banner?.let { ErrorBanner(it, onRetry, onDismissError) }
+        when {
+            summaries == null -> Placeholder(
+                if (hostUrl == null) {
+                    stringResource(R.string.host_missing)
+                } else {
+                    stringResource(R.string.connecting, hostUrl)
                 }
             )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onNew,
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.new_conversation)) }
-            )
-        }
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            banner?.let { ErrorBanner(it, onRetry, onDismissError) }
-            when {
-                summaries == null -> Placeholder(
-                    if (hostUrl == null) {
-                        stringResource(R.string.host_missing)
-                    } else {
-                        stringResource(R.string.connecting, hostUrl)
-                    }
-                )
 
-                summaries.isEmpty() -> Placeholder(stringResource(R.string.no_conversations))
+            summaries.isEmpty() -> Placeholder(stringResource(R.string.no_conversations))
 
-                else -> LazyColumn(Modifier.fillMaxSize()) {
-                    items(summaries, key = { it.id }) { summary -> SummaryRow(summary, onOpen) }
-                }
+            else -> LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
+                items(summaries, key = { it.id }) { summary -> SummaryRow(summary, onOpen) }
             }
         }
     }
@@ -93,14 +90,14 @@ private fun SummaryRow(summary: Summary, onOpen: (Long) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onOpen(summary.id) }
+            .clickable(role = Role.Button) { onOpen(summary.id) }
             // The host's forest is flat here: a child sits one step in from the conversation
             // whose task created it.
             .padding(
                 start = 16.dp + INDENT * summary.depth,
                 end = 16.dp,
-                top = 12.dp,
-                bottom = 12.dp
+                top = 10.dp,
+                bottom = 10.dp
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -113,7 +110,7 @@ private fun SummaryRow(summary: Summary, onOpen: (Long) -> Unit) {
             )
             Text(
                 text = summary.cwd ?: stringResource(R.string.no_cwd),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -123,17 +120,15 @@ private fun SummaryRow(summary: Summary, onOpen: (Long) -> Unit) {
             Text(
                 text = "●",
                 modifier = Modifier.padding(start = 8.dp),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.primary
+                style = MaterialTheme.typography.labelLarge
             )
         }
         if (summary.attention) {
             Text(
                 text = "!",
                 modifier = Modifier.padding(start = 8.dp),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.tertiary
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
             )
         }
     }

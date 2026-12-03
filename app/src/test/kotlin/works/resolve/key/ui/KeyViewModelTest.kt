@@ -334,27 +334,65 @@ class KeyViewModelTest {
             run.body.readUtf8()
         )
         assertTrue(requests.none { it.path == "/api/cwd" })
-        viewModel.close()
+        viewModel.goBack()
+        assertNull(viewModel.uiState.value.transcript)
+        assertNull(viewModel.uiState.value.directoryPicker)
         viewModel.newConversation()
         viewModel.chooseDirectory(folder.path)
         assertEquals("", viewModel.uiState.value.fresh?.draft)
     }
 
     @Test
-    fun `back from the folder browser returns to the screen that opened it`() {
-        reply = { path -> if (path == "/api/conversations") sse(summaries(7)) else missing() }
+    fun `back retraces browsed folders and restores the picker behind an unsent composer`() {
+        reply = { path ->
+            when (path) {
+                "/api/complete" -> MockResponse().setBody(
+                    """{"items":[{"value":"key/","label":"key/"}]}"""
+                )
+
+                "/api/conversations" -> sse(summaries(7))
+
+                else -> missing()
+            }
+        }
         val viewModel = connectedViewModel()
         val summaries = viewModel.await { it.summaries != null }.summaries
 
         viewModel.newConversation()
-        viewModel.browseDirectory("~")
+        viewModel.filterDirectory("ke")
+        val projects = viewModel.await {
+            it.directoryPicker?.loading == false && it.directoryPicker.query == "ke"
+        }.directoryPicker!!
+        val key = projects.folders.single().path
+        viewModel.browseDirectory(key)
+        val nested = viewModel.await { it.directoryPicker?.loading == false }.directoryPicker!!
+        viewModel.browseDirectory(nested.parent!!)
+        viewModel.goBack()
+        assertEquals(nested, viewModel.uiState.value.directoryPicker)
+
+        viewModel.chooseDirectory(key)
+        viewModel.editFreshDraft("keep this draft")
+        viewModel.goBack()
+        assertNull(viewModel.uiState.value.fresh)
+        assertEquals(nested, viewModel.uiState.value.directoryPicker)
+        viewModel.chooseDirectory(key)
+        assertEquals("keep this draft", viewModel.uiState.value.fresh?.draft)
+        viewModel.goBack()
+        viewModel.goBack()
+        assertEquals(projects, viewModel.uiState.value.directoryPicker)
+
         viewModel.goBack()
         val list = viewModel.uiState.value
         assertNull(list.directoryPicker)
         assertNull(list.fresh)
         assertNull(list.transcript)
         assertEquals(summaries, list.summaries)
+        assertTrue(requests.none { it.path == "/api/run" })
+    }
 
+    @Test
+    fun `back out of changing folders returns to the composer and then its original picker`() {
+        val viewModel = connectedViewModel()
         viewModel.newConversation()
         viewModel.chooseDirectory("~/Projects/key")
         viewModel.editFreshDraft("keep this draft")
@@ -362,12 +400,19 @@ class KeyViewModelTest {
         viewModel.changeFreshDirectory()
         viewModel.browseDirectory("~/Projects")
         viewModel.goBack()
+        assertEquals("~/Projects/key", viewModel.uiState.value.directoryPicker?.cwd)
+
+        viewModel.goBack()
         assertNull(viewModel.uiState.value.directoryPicker)
         assertEquals(fresh, viewModel.uiState.value.fresh)
 
+        viewModel.changeFreshDirectory()
+        viewModel.chooseDirectory("~/Projects/other", moveDraft = true)
+        assertEquals("~/Projects/other", viewModel.uiState.value.fresh?.cwd)
+        assertEquals("keep this draft", viewModel.uiState.value.fresh?.draft)
         viewModel.goBack()
         assertNull(viewModel.uiState.value.fresh)
-        assertTrue(requests.none { it.path == "/api/run" })
+        assertEquals("~/Projects", viewModel.uiState.value.directoryPicker?.cwd)
     }
 
     @Test
@@ -376,7 +421,7 @@ class KeyViewModelTest {
         viewModel.newConversation()
         viewModel.chooseDirectory("~/Projects/key")
         viewModel.editFreshDraft("draft for key")
-        viewModel.closeFresh()
+        viewModel.goBack()
         viewModel.open(7)
         viewModel.editDraft("draft for seven")
         viewModel.open(8)
@@ -434,7 +479,7 @@ class KeyViewModelTest {
     }
 
     @Test
-    fun `a slow completion cannot replace a newer folder listing`() {
+    fun `a slow completion cannot replace another folder and is restarted on back`() {
         val firstRequested = CountDownLatch(1)
         val first = AtomicBoolean(true)
         reply = { path ->
@@ -462,6 +507,10 @@ class KeyViewModelTest {
             listOf(HostFolder("new", "~/new")),
             viewModel.uiState.value.directoryPicker?.folders
         )
+        viewModel.goBack()
+        val restored = viewModel.await { it.directoryPicker?.loading == false }.directoryPicker!!
+        assertEquals("~/Projects", restored.cwd)
+        assertEquals(listOf(HostFolder("new", "~/Projects/new")), restored.folders)
     }
 
     @Test
@@ -481,7 +530,7 @@ class KeyViewModelTest {
         viewModel.newConversation()
         viewModel.chooseDirectory(cwd)
         viewModel.editFreshDraft("first host's folder")
-        viewModel.closeFresh()
+        viewModel.goBack()
         MockWebServer().use { otherHost ->
             otherHost.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = missing()
@@ -493,7 +542,7 @@ class KeyViewModelTest {
             viewModel.newConversation()
             viewModel.chooseDirectory(cwd)
             assertEquals("", viewModel.uiState.value.fresh?.draft)
-            viewModel.closeFresh()
+            viewModel.goBack()
             switchHost(firstHost)
         }
         viewModel.open(7)

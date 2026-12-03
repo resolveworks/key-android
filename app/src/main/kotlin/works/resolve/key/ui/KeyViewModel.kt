@@ -87,6 +87,10 @@ class KeyViewModel(
     private var directoryJob: Job? = null
     private var newConversationDefaultsJob: Job? = null
 
+    // Earlier folders in the open picker, and the picker trail underneath an unsent composer.
+    private var directoryTrail = emptyList<DirectoryPickerState>()
+    private var composerReturnTrail = emptyList<DirectoryPickerState>()
+
     private sealed interface Destination {
         data class Folder(val path: String) : Destination
         data class Conversation(val id: Long) : Destination
@@ -124,7 +128,7 @@ class KeyViewModel(
     private fun connect(hostUrl: String, next: KeyClient = clientFor(hostUrl)) {
         summariesJob?.cancel()
         stopTranscript()
-        directoryJob?.cancel()
+        resetDirectoryNavigation()
         newConversationDefaultsJob?.cancel()
         client = next
         _uiState.update {
@@ -160,7 +164,7 @@ class KeyViewModel(
         if (client == null) return
         val key = draftKey(Destination.Conversation(conversationId)) ?: return
         stopTranscript()
-        directoryJob?.cancel()
+        resetDirectoryNavigation()
         newConversationDefaultsJob?.cancel()
         transcriptOwner = Any()
         _uiState.update {
@@ -178,11 +182,11 @@ class KeyViewModel(
         startTranscript()
     }
 
-    /** Leave the folder browser first, keeping the composer intact if it opened the browser. */
+    /** Pop the last folder or screen; a change-folder picker sits above its composer. */
     fun goBack() {
         val state = _uiState.value
         when {
-            state.directoryPicker != null -> closeDirectoryPicker()
+            state.directoryPicker != null -> backFromDirectoryPicker()
             state.fresh != null -> closeFresh()
             state.transcript != null -> close()
         }
@@ -299,14 +303,24 @@ class KeyViewModel(
         _uiState.update { it.copy(transcript = it.transcript?.copy(draft = draft)) }
     }
 
-    fun newConversation() = browseDirectory(HostDirectory.PROJECTS)
+    fun newConversation() {
+        resetDirectoryNavigation()
+        completeDirectory(DirectoryPickerState(HostDirectory.PROJECTS))
+    }
 
     fun changeFreshDirectory() {
         val fresh = _uiState.value.fresh ?: return
-        if (!fresh.sending) browseDirectory(fresh.cwd)
+        if (!fresh.sending && _uiState.value.directoryPicker == null) {
+            completeDirectory(DirectoryPickerState(fresh.cwd))
+        }
     }
 
-    fun browseDirectory(cwd: String) = completeDirectory(DirectoryPickerState(cwd))
+    fun browseDirectory(cwd: String) {
+        val current = _uiState.value.directoryPicker ?: return
+        if (cwd == current.cwd) return
+        directoryTrail = directoryTrail + current
+        completeDirectory(DirectoryPickerState(cwd))
+    }
 
     fun filterDirectory(query: String) {
         val picker = _uiState.value.directoryPicker ?: return
@@ -351,9 +365,32 @@ class KeyViewModel(
         }
     }
 
-    private fun closeDirectoryPicker() {
+    private fun resetDirectoryNavigation() {
         directoryJob?.cancel()
-        _uiState.update { it.copy(directoryPicker = null) }
+        directoryTrail = emptyList()
+        composerReturnTrail = emptyList()
+    }
+
+    private fun backFromDirectoryPicker() {
+        val previous = directoryTrail.lastOrNull()
+        directoryTrail = directoryTrail.dropLast(1)
+        restoreDirectoryPicker(previous)
+    }
+
+    private fun restoreDirectoryPicker(
+        picker: DirectoryPickerState?,
+        leavingComposer: Boolean = false
+    ) {
+        directoryJob?.cancel()
+        _uiState.update {
+            it.copy(
+                directoryPicker = picker,
+                fresh = if (leavingComposer) null else it.fresh,
+                banner = if (leavingComposer) null else it.banner
+            )
+        }
+        // A request cancelled when we left this folder won't finish by itself.
+        if (picker?.loading == true) completeDirectory(picker)
     }
 
     fun chooseTypedDirectory(moveDraft: Boolean) {
@@ -365,7 +402,7 @@ class KeyViewModel(
 
     fun chooseDirectory(cwd: String, moveDraft: Boolean = false) {
         val state = _uiState.value
-        if (state.directoryPicker == null) return
+        val picker = state.directoryPicker ?: return
         val key = draftKey(Destination.Folder(cwd)) ?: return
         val fresh = state.fresh
         if (moveDraft && fresh != null && fresh.cwd != cwd && fresh.draft.isNotEmpty()) {
@@ -378,6 +415,9 @@ class KeyViewModel(
             draftKey(Destination.Folder(fresh.cwd))?.let { drafts.remove(it) }
             saveDraft(key, fresh.draft)
         }
+        // Changing the folder updates the existing composer rather than stacking a second one.
+        if (fresh == null) composerReturnTrail = directoryTrail + picker
+        directoryTrail = emptyList()
         directoryJob?.cancel()
         newConversationDefaultsJob?.cancel()
         stopTranscript()
@@ -417,11 +457,13 @@ class KeyViewModel(
         }
     }
 
-    fun closeFresh() {
-        if (_uiState.value.fresh?.sending != true) {
-            newConversationDefaultsJob?.cancel()
-            _uiState.update { it.copy(fresh = null, banner = null) }
-        }
+    private fun closeFresh() {
+        if (_uiState.value.fresh?.sending != false) return
+        newConversationDefaultsJob?.cancel()
+        val picker = composerReturnTrail.lastOrNull()
+        directoryTrail = composerReturnTrail.dropLast(1)
+        composerReturnTrail = emptyList()
+        restoreDirectoryPicker(picker, leavingComposer = true)
     }
 
     fun editFreshDraft(draft: String) {

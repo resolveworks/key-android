@@ -1,6 +1,5 @@
 package works.resolve.key.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,20 +52,6 @@ internal fun DirectoryPickerScreen(
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Text(
-            state.cwd,
-            modifier = Modifier.fillMaxWidth()
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = stringResource(R.string.open_folder_composer),
-                    onClick = { onChoose(state.cwd, moveDraft) }
-                )
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.StartEllipsis
-        )
         OutlinedTextField(
             value = state.query,
             onValueChange = onFilter,
@@ -84,11 +69,17 @@ internal fun DirectoryPickerScreen(
                 state.parent?.let { parent ->
                     item(key = "parent") {
                         FolderRow(
-                            label = stringResource(R.string.parent_folder),
+                            label = stringResource(R.string.parent_folder, parent),
                             onChoose = { onChoose(parent, moveDraft) },
                             onBrowse = { browse(parent) }
                         )
                     }
+                }
+                item(key = "current") {
+                    FolderRow(
+                        label = stringResource(R.string.current_folder),
+                        onChoose = { onChoose(state.cwd, moveDraft) }
+                    )
                 }
                 items(state.folders, key = { it.path }) { folder ->
                     FolderRow(
@@ -146,20 +137,20 @@ internal fun DirectoryPickerScreen(
 }
 
 @Composable
-private fun FolderRow(label: String, onChoose: () -> Unit, onBrowse: () -> Unit) {
+private fun FolderRow(label: String, onChoose: () -> Unit, onBrowse: (() -> Unit)? = null) {
     Text(
         label,
         modifier = Modifier.fillMaxWidth()
             .combinedClickable(
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.open_folder_composer),
-                onLongClickLabel = stringResource(R.string.browse_folder),
+                onLongClickLabel = onBrowse?.let { stringResource(R.string.browse_folder) },
                 onClick = onChoose,
                 onLongClick = onBrowse
             )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         style = MaterialTheme.typography.bodyLarge,
         maxLines = 1,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.MiddleEllipsis
     )
 }

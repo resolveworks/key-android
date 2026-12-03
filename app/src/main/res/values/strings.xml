@@ -27,7 +27,8 @@
 
     <!-- A fresh trajectory -->
     <string name="folder_filter">Filter folders or enter a path</string>
-    <string name="parent_folder">Parent folder</string>
+    <string name="parent_folder">../ [%1$s]</string>
+    <string name="current_folder">./ [Current folder]</string>
     <string name="open_folder_composer">Open composer</string>
     <string name="browse_folder">Browse folder</string>
     <string name="no_folders">No matching folders</string>

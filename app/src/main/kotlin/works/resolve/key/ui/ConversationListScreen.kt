@@ -5,22 +5,25 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -53,39 +56,50 @@ internal fun ConversationListScreen(
     onRetry: () -> Unit,
     onDismissError: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        TopAppBar(
-            title = { Text(stringResource(R.string.app_name), maxLines = 1) },
-            actions = {
-                TextButton(onClick = onNew, modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        stringResource(R.string.new_conversation),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = onSettings) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = stringResource(R.string.host_settings)
-                    )
-                }
-            }
-        )
-        banner?.let { ErrorBanner(it, onRetry, onDismissError) }
-        when {
-            summaries == null -> Placeholder(
-                if (hostUrl == null) {
-                    stringResource(R.string.host_missing)
-                } else {
-                    stringResource(R.string.connecting, hostUrl)
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.app_name), maxLines = 1) },
+                actions = {
+                    IconButton(onClick = onSettings) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = stringResource(R.string.host_settings)
+                        )
+                    }
                 }
             )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = onNew) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = stringResource(R.string.new_conversation)
+                )
+            }
+        }
+    ) { innerPadding ->
+        Column(Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
+            banner?.let { ErrorBanner(it, onRetry, onDismissError) }
+            when {
+                summaries == null -> Placeholder(
+                    if (hostUrl == null) {
+                        stringResource(R.string.host_missing)
+                    } else {
+                        stringResource(R.string.connecting, hostUrl)
+                    }
+                )
 
-            summaries.isEmpty() -> Placeholder(stringResource(R.string.no_conversations))
+                summaries.isEmpty() -> Placeholder(stringResource(R.string.no_conversations))
 
-            else -> LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
-                items(summaries, key = { it.id }) { summary -> SummaryRow(summary, onOpen) }
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    // Let the last row scroll clear of the 56 dp FAB and its 16 dp offset.
+                    contentPadding = PaddingValues(bottom = 72.dp)
+                ) {
+                    items(summaries, key = { it.id }) { summary -> SummaryRow(summary, onOpen) }
+                }
             }
         }
     }

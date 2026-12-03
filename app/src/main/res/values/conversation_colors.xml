@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Darker versions of the terminal colors for text on a light surface. -->
+    <color name="conversation_streaming">#196A35</color>
+    <color name="conversation_attention">#855515</color>
+</resources>

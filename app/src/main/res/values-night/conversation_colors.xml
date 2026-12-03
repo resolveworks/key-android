@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Match Key's terminal success and warning text. -->
+    <color name="conversation_streaming">#68D391</color>
+    <color name="conversation_attention">#E0AF68</color>
+</resources>

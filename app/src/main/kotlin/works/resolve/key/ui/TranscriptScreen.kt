@@ -345,7 +345,7 @@ private fun TranscriptFooter(
                 text = if (streaming) "●" else "○",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (streaming) {
-                    MaterialTheme.colorScheme.primary
+                    colorResource(R.color.conversation_streaming)
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }

@@ -8,7 +8,8 @@
     <string name="connecting">Connecting to %1$s…</string>
     <string name="host_missing">No host configured</string>
     <string name="no_conversations">No conversations yet</string>
-    <string name="no_cwd">—</string>
+    <string name="conversation_attention">Needs attention</string>
+    <string name="conversation_streaming">Streaming</string>
     <string name="retry">Retry</string>
     <string name="dismiss">Dismiss</string>
 

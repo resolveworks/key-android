@@ -36,6 +36,8 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import works.resolve.key.data.SettingsRepository
 import works.resolve.key.net.KeyClient
+import works.resolve.key.net.KeyDocs
+import works.resolve.key.net.NewConversationDefaults
 import works.resolve.key.snapshot
 import works.resolve.key.sse
 import works.resolve.key.summaries
@@ -263,6 +265,22 @@ class KeyViewModelTest {
                     """{"items":[{"value":"key/","label":"key/"},{"value":"README","label":"README"}]}"""
                 )
 
+                "/api/models" -> MockResponse().setBody(
+                    """
+                    {
+                      "selections": {
+                        "root": {"scope": [], "default": {"provider": "faux", "modelId": "flash"}},
+                        "subagent": {"scope": [], "default": {"provider": "faux", "modelId": "chat"}}
+                      },
+                      "models": [
+                        {"provider": "other", "id": "flash", "name": "Other", "contextWindow": 1000},
+                        {"provider": "faux", "id": "flash", "name": "Flash", "contextWindow": 200000,
+                         "thinkingLevel": "medium"}
+                      ]
+                    }
+                    """.trimIndent()
+                )
+
                 "/api/run" -> MockResponse().setResponseCode(202).setBody("""{"conversation":42}""")
 
                 "/api/conversations/42" -> transcriptSse(snapshot(conversationId = 42))
@@ -295,7 +313,14 @@ class KeyViewModelTest {
         )
         viewModel.chooseDirectory(filtered.folders.single().path)
         viewModel.editFreshDraft("fix the login bug")
-        assertNull(viewModel.uiState.value.transcript)
+        val draft = viewModel.await { it.fresh?.defaults != null }
+        assertNull(draft.transcript)
+        assertEquals("fix the login bug", draft.fresh?.draft)
+        assertEquals(
+            NewConversationDefaults(KeyDocs.AgentModel("faux", "flash"), 200000, "medium"),
+            draft.fresh?.defaults
+        )
+        assertEquals("GET", requests.single { it.path == "/api/models" }.method)
         assertTrue(requests.none { it.path == "/api/run" })
 
         viewModel.startNew()
@@ -313,6 +338,36 @@ class KeyViewModelTest {
         viewModel.newConversation()
         viewModel.chooseDirectory(folder.path)
         assertEquals("", viewModel.uiState.value.fresh?.draft)
+    }
+
+    @Test
+    fun `back from the folder browser returns to the screen that opened it`() {
+        reply = { path -> if (path == "/api/conversations") sse(summaries(7)) else missing() }
+        val viewModel = connectedViewModel()
+        val summaries = viewModel.await { it.summaries != null }.summaries
+
+        viewModel.newConversation()
+        viewModel.browseDirectory("~")
+        viewModel.goBack()
+        val list = viewModel.uiState.value
+        assertNull(list.directoryPicker)
+        assertNull(list.fresh)
+        assertNull(list.transcript)
+        assertEquals(summaries, list.summaries)
+
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        viewModel.editFreshDraft("keep this draft")
+        val fresh = viewModel.uiState.value.fresh
+        viewModel.changeFreshDirectory()
+        viewModel.browseDirectory("~/Projects")
+        viewModel.goBack()
+        assertNull(viewModel.uiState.value.directoryPicker)
+        assertEquals(fresh, viewModel.uiState.value.fresh)
+
+        viewModel.goBack()
+        assertNull(viewModel.uiState.value.fresh)
+        assertTrue(requests.none { it.path == "/api/run" })
     }
 
     @Test
@@ -334,8 +389,10 @@ class KeyViewModelTest {
         assertEquals("draft for eight", viewModel.uiState.value.transcript?.draft)
         viewModel.close()
         viewModel.newConversation()
+        viewModel.chooseTypedDirectory(moveDraft = false)
+        assertNull(viewModel.uiState.value.fresh)
         viewModel.filterDirectory("/tmp/sub/../other/")
-        viewModel.confirmDirectory(moveDraft = false)
+        viewModel.chooseTypedDirectory(moveDraft = false)
         assertEquals("/tmp/other", viewModel.uiState.value.fresh?.cwd)
         assertEquals("", viewModel.uiState.value.fresh?.draft)
         viewModel.editFreshDraft("other draft")

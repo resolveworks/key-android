@@ -1,5 +1,7 @@
 package works.resolve.key.ui
 
+import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,14 +52,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import works.resolve.key.R
-import works.resolve.key.net.ConversationView
 import works.resolve.key.net.KeyDocs
-import works.resolve.key.net.Stats
 
 /** The transcript fills the space above its footer and composer; no separate screen chrome. */
 @Composable
 internal fun TranscriptScreen(
-    transcript: TranscriptState,
+    transcript: TranscriptState?,
+    fresh: FreshComposerState?,
     streaming: Boolean,
     banner: Banner?,
     onLoadHistory: (LongRange) -> Unit,
@@ -64,38 +66,58 @@ internal fun TranscriptScreen(
     onSend: () -> Unit,
     onAbort: () -> Unit,
     onRetry: () -> Unit,
-    onDismissError: () -> Unit
+    onDismissError: () -> Unit,
+    onChangeDirectory: (() -> Unit)?
 ) {
-    val frame = transcript.frame
-    val rows = remember(frame, transcript.history) {
-        frame?.let { projectTranscript(it, transcript.history) }.orEmpty().asReversed()
+    val frame = transcript?.frame
+    val history = transcript?.history
+    val rows = remember(frame, history) {
+        if (frame != null && history != null) {
+            projectTranscript(frame, history).asReversed()
+        } else {
+            emptyList()
+        }
+    }
+    val agent = frame?.view?.let(KeyDocs::agent) ?: fresh?.let {
+        KeyDocs.AgentDoc(
+            cwd = it.cwd,
+            model = it.defaults?.model,
+            thinkingLevel = it.defaults?.thinkingLevel
+        )
     }
 
     // safeDrawing already includes the IME; consume insets once for all transcript content.
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         banner?.let { ErrorBanner(it, onRetry, onDismissError) }
-        key(transcript.conversationId) {
+        key(transcript?.conversationId) {
             TranscriptList(
                 rows = rows,
-                connected = frame != null,
-                loadingHistory = transcript.loadingHistory,
+                emptyMessage = if (frame != null || fresh != null) {
+                    R.string.empty_transcript
+                } else {
+                    R.string.connecting_transcript
+                },
+                loadingHistory = transcript?.loadingHistory == true,
                 onLoadHistory = onLoadHistory,
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         }
         TranscriptFooter(
-            view = frame?.view,
-            stats = frame?.stats,
-            contextTokens = frame?.contextTokens,
-            streaming = streaming
+            agent = agent,
+            branch = frame?.stats?.branch,
+            contextWindow = frame?.stats?.contextWindow ?: fresh?.defaults?.contextWindow ?: 0,
+            contextTokens = frame?.contextTokens ?: 0,
+            streaming = streaming,
+            onChangeDirectory = onChangeDirectory
         )
         Composer(
-            draft = transcript.draft,
-            sending = transcript.sending,
+            draft = transcript?.draft ?: fresh?.draft.orEmpty(),
+            sending = transcript?.sending ?: (fresh?.sending == true),
             streaming = streaming,
             onDraftChange = onDraftChange,
             onSend = onSend,
-            onAbort = onAbort
+            onAbort = onAbort,
+            readOnly = fresh?.sending == true
         )
     }
 }
@@ -103,7 +125,7 @@ internal fun TranscriptScreen(
 @Composable
 private fun TranscriptList(
     rows: List<TranscriptRow>, // Newest first for the reversed layout.
-    connected: Boolean,
+    @StringRes emptyMessage: Int,
     loadingHistory: Boolean,
     onLoadHistory: (LongRange) -> Unit,
     modifier: Modifier
@@ -128,9 +150,7 @@ private fun TranscriptList(
         // Not a lazy item: don't replace the saved scroll anchor while connecting.
         Box(modifier.padding(16.dp), contentAlignment = Alignment.BottomStart) {
             Text(
-                text = stringResource(
-                    if (connected) R.string.empty_transcript else R.string.connecting_transcript
-                ),
+                text = stringResource(emptyMessage),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -288,22 +308,33 @@ private fun ToolCallLine(
 /** Where the conversation runs, what it has spent, and what writes the next answer. */
 @Composable
 private fun TranscriptFooter(
-    view: ConversationView?,
-    stats: Stats?,
-    contextTokens: Long?,
-    streaming: Boolean
+    agent: KeyDocs.AgentDoc?,
+    branch: String?,
+    contextWindow: Long,
+    contextTokens: Long,
+    streaming: Boolean,
+    onChangeDirectory: (() -> Unit)?
 ) {
-    val agent = view?.let(KeyDocs::agent)
     val place = buildString {
         append(agent?.cwd ?: "—")
-        stats?.branch?.let { append(" ($it)") }
+        branch?.let { append(" ($it)") }
     }
     val model = agent?.model?.modelId.orEmpty()
     val thinking = agent?.thinkingLevel?.let { " • $it" }.orEmpty()
+    val placeModifier = if (onChangeDirectory != null) {
+        Modifier.fillMaxWidth().clickable(
+            role = Role.Button,
+            onClickLabel = stringResource(R.string.change_directory),
+            onClick = onChangeDirectory
+        )
+    } else {
+        Modifier
+    }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text(
             text = place,
+            modifier = placeModifier,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -320,7 +351,7 @@ private fun TranscriptFooter(
                 }
             )
             Text(
-                text = contextLabel(contextTokens ?: 0, stats?.contextWindow ?: 0),
+                text = contextLabel(contextTokens, contextWindow),
                 modifier = Modifier.padding(start = 6.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -339,7 +370,7 @@ private fun TranscriptFooter(
 
 /** Multi-line draft and inline actions. Send remains available to steer an active run. */
 @Composable
-internal fun Composer(
+private fun Composer(
     draft: String,
     sending: Boolean,
     streaming: Boolean,

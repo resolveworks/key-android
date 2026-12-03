@@ -27,6 +27,39 @@ internal data class Completion(val items: List<CompletionItem>)
 @Serializable
 internal data class CompletionItem(val value: String, val label: String)
 
+/** The host's main model and its startup metadata, before a conversation has an agent doc. */
+data class NewConversationDefaults(
+    val model: KeyDocs.AgentModel,
+    val contextWindow: Long? = null,
+    val thinkingLevel: String? = null
+)
+
+@Serializable
+internal data class ModelCatalog(val selections: ModelSelections, val models: List<CatalogModel>) {
+
+    fun mainDefaults(): NewConversationDefaults? {
+        val model = selections.root?.defaultModel ?: return null
+        val details = models.firstOrNull { it.provider == model.provider && it.id == model.modelId }
+        return NewConversationDefaults(model, details?.contextWindow, details?.thinkingLevel)
+    }
+}
+
+@Serializable
+internal data class ModelSelections(val root: ModelSelection? = null)
+
+@Serializable
+internal data class ModelSelection(
+    @SerialName("default") val defaultModel: KeyDocs.AgentModel? = null
+)
+
+@Serializable
+internal data class CatalogModel(
+    val provider: String,
+    val id: String,
+    val contextWindow: Long,
+    val thinkingLevel: String? = null
+)
+
 /** One line in the transcript picker: a context's conversation, and where it stands. */
 @Serializable
 data class Summary(

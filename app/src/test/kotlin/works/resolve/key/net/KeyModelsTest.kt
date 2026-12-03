@@ -3,6 +3,7 @@ package works.resolve.key.net
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonElement
@@ -32,6 +33,31 @@ class KeyModelsTest {
                 Summary(9, "run the tests", "worker", null, 1, false, false)
             ),
             KeyJson.decodeFromString<List<Summary>>(frame)
+        )
+    }
+
+    @Test
+    fun `a main model preview does not substitute a catalog or subagent model`() {
+        val catalog = """
+            {
+              "selections": {
+                "root": {"scope": [{"provider": "faux", "modelId": "flash"}]},
+                "subagent": {"scope": [], "default": {"provider": "faux", "modelId": "flash"}}
+              },
+              "models": [{"provider": "faux", "id": "flash", "contextWindow": 100000}]
+            }
+        """.trimIndent()
+        assertNull(KeyJson.decodeFromString<ModelCatalog>(catalog).mainDefaults())
+
+        val unavailable = """
+            {
+              "selections": {"root": {"default": {"provider": "faux", "modelId": "flash"}}},
+              "models": []
+            }
+        """.trimIndent()
+        assertEquals(
+            NewConversationDefaults(KeyDocs.AgentModel("faux", "flash")),
+            KeyJson.decodeFromString<ModelCatalog>(unavailable).mainDefaults()
         )
     }
 

@@ -24,35 +24,33 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import works.resolve.key.R
 
-/** The app: a list, local composer, or transcript, with dialogs in their own windows. */
+/** The app's screens share one surface; only host settings opens a dialog. */
 @Composable
 fun KeyApp(viewModel: KeyViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val transcript = state.transcript
     val fresh = state.fresh
+    val picker = state.directoryPicker
     // Keep the saveable scroll position even while the list isn't composed.
     val listState = key(state.hostUrl) { rememberLazyListState() }
 
     BackHandler(
-        enabled = (transcript != null || fresh != null) &&
-            state.directoryPicker == null && state.hostSettings == null,
-        onBack = if (fresh != null) viewModel::closeFresh else viewModel::close
+        enabled =
+            state.hostSettings == null && (picker != null || fresh != null || transcript != null),
+        onBack = viewModel::goBack
     )
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        if (fresh != null) {
-            key(fresh.cwd) {
-                FreshComposerScreen(
-                    fresh = fresh,
-                    banner = state.banner,
-                    onChangeDirectory = viewModel::changeFreshDirectory,
-                    onDraftChange = viewModel::editFreshDraft,
-                    onSend = viewModel::startNew,
-                    onRetry = viewModel::retry,
-                    onDismissError = viewModel::dismissError
-                )
-            }
-        } else if (transcript == null) {
+        if (picker != null) {
+            DirectoryPickerScreen(
+                state = picker,
+                hasDraftToMove = !fresh?.draft.isNullOrEmpty(),
+                onFilter = viewModel::filterDirectory,
+                onChoose = viewModel::chooseDirectory,
+                onBrowse = viewModel::browseDirectory,
+                onChooseTypedPath = viewModel::chooseTypedDirectory
+            )
+        } else if (transcript == null && fresh == null) {
             ConversationListScreen(
                 listState = listState,
                 hostUrl = state.hostUrl,
@@ -67,28 +65,29 @@ fun KeyApp(viewModel: KeyViewModel) {
         } else {
             TranscriptScreen(
                 transcript = transcript,
-                streaming = state.streaming(transcript.conversationId),
+                fresh = fresh,
+                streaming = transcript?.let { state.streaming(it.conversationId) } == true,
                 banner = state.banner,
                 onLoadHistory = viewModel::loadHistory,
-                onDraftChange = viewModel::editDraft,
-                onSend = viewModel::send,
+                onDraftChange = if (fresh !=
+                    null
+                ) {
+                    viewModel::editFreshDraft
+                } else {
+                    viewModel::editDraft
+                },
+                onSend = if (fresh != null) viewModel::startNew else viewModel::send,
                 onAbort = viewModel::abort,
                 onRetry = viewModel::retry,
-                onDismissError = viewModel::dismissError
+                onDismissError = viewModel::dismissError,
+                onChangeDirectory = if (fresh?.sending == false) {
+                    viewModel::changeFreshDirectory
+                } else {
+                    null
+                }
             )
         }
 
-        state.directoryPicker?.let { picker ->
-            DirectoryPicker(
-                state = picker,
-                hasDraftToMove = !fresh?.draft.isNullOrEmpty(),
-                onFilter = viewModel::filterDirectory,
-                onChoose = viewModel::chooseDirectory,
-                onBrowse = viewModel::browseDirectory,
-                onConfirm = viewModel::confirmDirectory,
-                onDismiss = viewModel::dismissDirectoryPicker
-            )
-        }
         state.hostSettings?.let { dialog ->
             HostSettingsDialog(
                 state = dialog,

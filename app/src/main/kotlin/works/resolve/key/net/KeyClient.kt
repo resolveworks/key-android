@@ -50,6 +50,17 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
         return KeyJson.decodeFromString<RunReceipt>(answer).conversation
     }
 
+    /** Read the model the host will use for a new conversation without creating one. */
+    internal suspend fun newConversationDefaults(): NewConversationDefaults? {
+        val path = "/api/models"
+        val body = execute(Request.Builder().url("$base$path").build())
+        return try {
+            KeyJson.decodeFromString<ModelCatalog>(body).mainDefaults()
+        } catch (error: IllegalArgumentException) {
+            throw KeyClientException("GET $path: invalid model catalog", error)
+        }
+    }
+
     /** Request path completions as if Tab were pressed, even for an empty or absolute prefix. */
     internal suspend fun complete(cwd: String, text: String): Completion? {
         val answer = post("/api/complete", KeyJson.encodeToString(CompleteRequest(cwd, text, true)))

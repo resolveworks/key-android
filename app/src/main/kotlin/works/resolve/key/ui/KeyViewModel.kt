@@ -14,6 +14,7 @@ import works.resolve.key.data.SettingsRepository
 import works.resolve.key.net.Frame
 import works.resolve.key.net.KeyClient
 import works.resolve.key.net.KeyClientException
+import works.resolve.key.net.NewConversationDefaults
 import works.resolve.key.net.Summary
 
 /** Everything the app draws, immutable and moved only by the view model's intents. */
@@ -54,7 +55,12 @@ data class TranscriptState(
 )
 
 /** One local draft and the status of sending its first message. */
-data class FreshComposerState(val cwd: String, val draft: String = "", val sending: Boolean = false)
+data class FreshComposerState(
+    val cwd: String,
+    val draft: String = "",
+    val sending: Boolean = false,
+    val defaults: NewConversationDefaults? = null
+)
 
 /** The host settings dialog: its field, and why a URL was refused. */
 data class HostSettingsState(val url: String = "", val error: String? = null)
@@ -79,6 +85,7 @@ class KeyViewModel(
     private var historyJob: Job? = null
     private var transcriptOwner: Any? = null
     private var directoryJob: Job? = null
+    private var newConversationDefaultsJob: Job? = null
 
     private sealed interface Destination {
         data class Folder(val path: String) : Destination
@@ -118,6 +125,7 @@ class KeyViewModel(
         summariesJob?.cancel()
         stopTranscript()
         directoryJob?.cancel()
+        newConversationDefaultsJob?.cancel()
         client = next
         _uiState.update {
             it.copy(
@@ -153,6 +161,7 @@ class KeyViewModel(
         val key = draftKey(Destination.Conversation(conversationId)) ?: return
         stopTranscript()
         directoryJob?.cancel()
+        newConversationDefaultsJob?.cancel()
         transcriptOwner = Any()
         _uiState.update {
             it.copy(
@@ -167,6 +176,16 @@ class KeyViewModel(
             )
         }
         startTranscript()
+    }
+
+    /** Leave the folder browser first, keeping the composer intact if it opened the browser. */
+    fun goBack() {
+        val state = _uiState.value
+        when {
+            state.directoryPicker != null -> closeDirectoryPicker()
+            state.fresh != null -> closeFresh()
+            state.transcript != null -> close()
+        }
     }
 
     /** Back to the list: the transcript's watch and any page request end with it. */
@@ -332,15 +351,16 @@ class KeyViewModel(
         }
     }
 
-    fun dismissDirectoryPicker() {
+    private fun closeDirectoryPicker() {
         directoryJob?.cancel()
         _uiState.update { it.copy(directoryPicker = null) }
     }
 
-    fun confirmDirectory(moveDraft: Boolean) {
+    fun chooseTypedDirectory(moveDraft: Boolean) {
         val picker = _uiState.value.directoryPicker ?: return
-        val cwd = HostDirectory.resolve(picker.cwd, picker.query.ifBlank { "." })
-        chooseDirectory(cwd, moveDraft)
+        if (picker.query.isNotBlank()) {
+            chooseDirectory(HostDirectory.resolve(picker.cwd, picker.query), moveDraft)
+        }
     }
 
     fun chooseDirectory(cwd: String, moveDraft: Boolean = false) {
@@ -359,19 +379,47 @@ class KeyViewModel(
             saveDraft(key, fresh.draft)
         }
         directoryJob?.cancel()
+        newConversationDefaultsJob?.cancel()
         stopTranscript()
         _uiState.update {
             it.copy(
                 directoryPicker = null,
                 transcript = null,
-                fresh = FreshComposerState(cwd, drafts[key].orEmpty(), sending = key in sending),
+                fresh = FreshComposerState(
+                    cwd = cwd,
+                    draft = drafts[key].orEmpty(),
+                    sending = key in sending,
+                    defaults = it.fresh?.defaults
+                ),
                 banner = null
             )
+        }
+        loadNewConversationDefaults(cwd)
+    }
+
+    private fun loadNewConversationDefaults(cwd: String) {
+        val watching = client ?: return
+        newConversationDefaultsJob = viewModelScope.launch {
+            val defaults = try {
+                watching.newConversationDefaults()
+            } catch (_: KeyClientException) {
+                // A model preview is optional; the host still chooses its default on Send.
+                return@launch
+            }
+            ensureActive()
+            _uiState.update {
+                if (client === watching && it.fresh?.cwd == cwd) {
+                    it.copy(fresh = it.fresh.copy(defaults = defaults))
+                } else {
+                    it
+                }
+            }
         }
     }
 
     fun closeFresh() {
         if (_uiState.value.fresh?.sending != true) {
+            newConversationDefaultsJob?.cancel()
             _uiState.update { it.copy(fresh = null, banner = null) }
         }
     }
@@ -404,13 +452,18 @@ class KeyViewModel(
             }
             if (client === watching && conversation != null) {
                 open(conversation)
-            } else if (draftKey(key.destination) == key && _uiState.value.fresh?.cwd == fresh.cwd) {
+            } else {
                 _uiState.update {
-                    it.copy(
-                        fresh = fresh.copy(draft = drafts[key].orEmpty(), sending = false),
-                        banner = failure?.let { error -> Banner(error.message.orEmpty()) }
-                            ?: it.banner
-                    )
+                    val open = it.fresh
+                    if (draftKey(key.destination) == key && open?.cwd == fresh.cwd) {
+                        it.copy(
+                            fresh = open.copy(draft = drafts[key].orEmpty(), sending = false),
+                            banner = failure?.let { error -> Banner(error.message.orEmpty()) }
+                                ?: it.banner
+                        )
+                    } else {
+                        it
+                    }
                 }
             }
         }

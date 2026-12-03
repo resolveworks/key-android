@@ -31,7 +31,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -211,7 +213,10 @@ private fun TranscriptRowView(
         is TranscriptRow.ToolResult -> ToolCallLine(
             name = row.name,
             detail = row.detail,
-            status = if (row.isError) stringResource(R.string.tool_failed) else null
+            status = stringResource(
+                if (row.isError) R.string.tool_failed else R.string.tool_succeeded
+            ),
+            color = colorResource(if (row.isError) R.color.tool_failure else R.color.tool_success)
         )
 
         is TranscriptRow.Note -> Text(
@@ -244,7 +249,12 @@ private fun TranscriptRowView(
 
 /** A call's name and argument, never its output. */
 @Composable
-private fun ToolCallLine(name: String, detail: String?, status: String?) {
+private fun ToolCallLine(
+    name: String,
+    detail: String?,
+    status: String,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
     val label = remember(name, detail) {
         buildAnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(name) }
@@ -263,17 +273,15 @@ private fun ToolCallLine(name: String, detail: String?, status: String?) {
             text = label,
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = color,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (status != null) {
-            Text(
-                text = status,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        Text(
+            text = status,
+            style = MaterialTheme.typography.labelSmall,
+            color = color
+        )
     }
 }
 

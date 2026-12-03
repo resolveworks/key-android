@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tool_success">#81D99D</color>
+    <color name="tool_failure">#FFB4AB</color>
+</resources>

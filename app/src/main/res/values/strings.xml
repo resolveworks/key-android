@@ -18,6 +18,7 @@
     <string name="load_older">Load older entries</string>
     <string name="load_missing">Load missing entries</string>
     <string name="running">running</string>
+    <string name="tool_succeeded">succeeded</string>
     <string name="tool_failed">failed</string>
     <string name="composer_placeholder">Message…</string>
     <string name="send">Send</string>

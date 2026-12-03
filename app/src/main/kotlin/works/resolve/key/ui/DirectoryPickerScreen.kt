@@ -77,7 +77,10 @@ internal fun DirectoryPickerScreen(
                 }
                 item(key = "current") {
                     FolderRow(
-                        label = stringResource(R.string.current_folder),
+                        label = stringResource(
+                            R.string.current_folder,
+                            state.cwd.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
+                        ),
                         onChoose = { onChoose(state.cwd, moveDraft) }
                     )
                 }

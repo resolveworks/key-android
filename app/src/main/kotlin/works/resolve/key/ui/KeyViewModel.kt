@@ -3,6 +3,8 @@ package works.resolve.key.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,12 +24,12 @@ data class KeyUiState(
     val summaries: List<Summary>? = null,
     /** The open transcript, absent while the list is the whole screen. */
     val transcript: TranscriptState? = null,
-    /** The new-conversation sheet's fields, absent while it is closed. */
-    val newConversation: NewConversationState? = null,
+    /** The local composer, not a conversation until its first message is sent. */
+    val fresh: FreshComposerState? = null,
+    /** The host directory browser, absent while it is closed. */
+    val directoryPicker: DirectoryPickerState? = null,
     /** The host settings dialog, absent while it is closed. */
     val hostSettings: HostSettingsState? = null,
-    /** The directory the last trajectory ran in, offered when the sheet opens. */
-    val lastCwd: String? = null,
     /** A failure the banner shows, absent when nothing failed. */
     val banner: Banner? = null
 ) {
@@ -51,16 +53,8 @@ data class TranscriptState(
     val sending: Boolean = false
 )
 
-/** The new-conversation sheet: its two fields, a start in flight, and that start's refusal. */
-data class NewConversationState(
-    val cwd: String = "",
-    val prompt: String = "",
-    val starting: Boolean = false,
-    val error: String? = null
-) {
-
-    val canStart: Boolean get() = !starting && cwd.isNotBlank() && prompt.isNotBlank()
-}
+/** One local draft and the status of sending its first message. */
+data class FreshComposerState(val cwd: String, val draft: String = "", val sending: Boolean = false)
 
 /** The host settings dialog: its field, and why a URL was refused. */
 data class HostSettingsState(val url: String = "", val error: String? = null)
@@ -84,12 +78,33 @@ class KeyViewModel(
     private var transcriptJob: Job? = null
     private var historyJob: Job? = null
     private var transcriptOwner: Any? = null
+    private var directoryJob: Job? = null
+
+    private sealed interface Destination {
+        data class Folder(val path: String) : Destination
+        data class Conversation(val id: Long) : Destination
+    }
+
+    private data class DraftKey(val host: String, val destination: Destination)
+
+    private val drafts = mutableMapOf<DraftKey, String>()
+    private val sending = mutableSetOf<DraftKey>()
+
+    private fun draftKey(destination: Destination): DraftKey? =
+        _uiState.value.hostUrl?.let { DraftKey(it.trimEnd('/'), destination) }
+
+    private fun saveDraft(key: DraftKey, text: String) {
+        if (text.isEmpty()) drafts.remove(key) else drafts[key] = text
+    }
+
+    private fun spendDraft(key: DraftKey, text: String) {
+        if (drafts[key] == text) drafts.remove(key)
+    }
 
     init {
         viewModelScope.launch {
             val saved = settings.currentSettings()
             val host = saved.hostUrl
-            _uiState.update { it.copy(hostUrl = host, lastCwd = saved.lastCwd) }
             if (host == null) {
                 _uiState.update { it.copy(hostSettings = HostSettingsState()) }
             } else {
@@ -102,13 +117,15 @@ class KeyViewModel(
     private fun connect(hostUrl: String, next: KeyClient = clientFor(hostUrl)) {
         summariesJob?.cancel()
         stopTranscript()
+        directoryJob?.cancel()
         client = next
         _uiState.update {
             it.copy(
                 hostUrl = hostUrl,
                 summaries = null,
                 transcript = null,
-                newConversation = null,
+                fresh = null,
+                directoryPicker = null,
                 banner = null
             )
         }
@@ -133,9 +150,22 @@ class KeyViewModel(
     /** Open a conversation: its transcript streams in over the list. */
     fun open(conversationId: Long) {
         if (client == null) return
+        val key = draftKey(Destination.Conversation(conversationId)) ?: return
         stopTranscript()
+        directoryJob?.cancel()
         transcriptOwner = Any()
-        _uiState.update { it.copy(transcript = TranscriptState(conversationId), banner = null) }
+        _uiState.update {
+            it.copy(
+                transcript = TranscriptState(
+                    conversationId,
+                    draft = drafts[key].orEmpty(),
+                    sending = key in sending
+                ),
+                fresh = null,
+                directoryPicker = null,
+                banner = null
+            )
+        }
         startTranscript()
     }
 
@@ -198,24 +228,33 @@ class KeyViewModel(
     /** Queue or steer the open conversation; the draft leaves only once the host takes it. */
     fun send() {
         val watching = client ?: return
-        val owner = transcriptOwner ?: return
         val transcript = _uiState.value.transcript ?: return
+        val key = draftKey(Destination.Conversation(transcript.conversationId)) ?: return
         val text = transcript.draft.trim()
-        if (text.isEmpty() || transcript.sending) return
+        if (text.isEmpty() || !sending.add(key)) return
         _uiState.update { it.copy(transcript = transcript.copy(sending = true), banner = null) }
         viewModelScope.launch {
+            var failure: KeyClientException? = null
             try {
                 watching.message(transcript.conversationId, text)
-                updateTranscript(owner) { open ->
-                    // Typing done while the message flew stays; the sent words alone leave.
-                    open.copy(
-                        sending = false,
-                        draft = if (open.draft == transcript.draft) "" else open.draft
-                    )
-                }
+                spendDraft(key, transcript.draft)
             } catch (error: KeyClientException) {
-                updateTranscript(owner) { it.copy(sending = false) }
-                if (transcriptOwner === owner) fail(error)
+                failure = error
+            } finally {
+                sending.remove(key)
+                // The user may have closed and reopened this conversation during the POST.
+                val open = _uiState.value.transcript
+                if (open != null &&
+                    draftKey(Destination.Conversation(open.conversationId)) == key
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            transcript = open.copy(draft = drafts[key].orEmpty(), sending = false),
+                            banner = failure?.let { error -> Banner(error.message.orEmpty()) }
+                                ?: it.banner
+                        )
+                    }
+                }
             }
         }
     }
@@ -235,67 +274,142 @@ class KeyViewModel(
     }
 
     fun editDraft(draft: String) {
-        _uiState.update { state ->
-            val open = state.transcript ?: return@update state
-            state.copy(transcript = open.copy(draft = draft))
+        val open = _uiState.value.transcript ?: return
+        val key = draftKey(Destination.Conversation(open.conversationId)) ?: return
+        saveDraft(key, draft)
+        _uiState.update { it.copy(transcript = it.transcript?.copy(draft = draft)) }
+    }
+
+    fun newConversation() = browseDirectory(HostDirectory.PROJECTS)
+
+    fun changeFreshDirectory() {
+        val fresh = _uiState.value.fresh ?: return
+        if (!fresh.sending) browseDirectory(fresh.cwd)
+    }
+
+    fun browseDirectory(cwd: String) = completeDirectory(DirectoryPickerState(cwd))
+
+    fun filterDirectory(query: String) {
+        val picker = _uiState.value.directoryPicker ?: return
+        completeDirectory(DirectoryPickerState(cwd = picker.cwd, query = query), debounce = true)
+    }
+
+    private fun completeDirectory(picker: DirectoryPickerState, debounce: Boolean = false) {
+        val watching = client ?: return
+        directoryJob?.cancel()
+        _uiState.update { it.copy(directoryPicker = picker) }
+        directoryJob = viewModelScope.launch {
+            if (debounce) delay(150)
+            val result = try {
+                val completion = watching.complete(
+                    picker.cwd,
+                    HostDirectory.completionText(picker.query)
+                )
+                val folders = completion?.items.orEmpty()
+                    .filter { it.label.endsWith('/') }
+                    .map {
+                        HostFolder(
+                            it.label.removeSuffix("/"),
+                            HostDirectory.resolve(picker.cwd, it.value.removeSurrounding("\""))
+                        )
+                    }
+                    .distinctBy { it.path }
+                picker.copy(folders = folders, loading = false)
+            } catch (error: KeyClientException) {
+                picker.copy(loading = false, error = error.message)
+            }
+            ensureActive()
+            if (client === watching) {
+                _uiState.update {
+                    it.copy(
+                        directoryPicker = result.copy(
+                            moveConflict =
+                                it.directoryPicker?.moveConflict == true
+                        )
+                    )
+                }
+            }
         }
     }
 
-    /** Open the sheet where the list leads: the last directory used, else a conversation's own. */
-    fun newConversation() {
+    fun dismissDirectoryPicker() {
+        directoryJob?.cancel()
+        _uiState.update { it.copy(directoryPicker = null) }
+    }
+
+    fun confirmDirectory(moveDraft: Boolean) {
+        val picker = _uiState.value.directoryPicker ?: return
+        val cwd = HostDirectory.resolve(picker.cwd, picker.query.ifBlank { "." })
+        chooseDirectory(cwd, moveDraft)
+    }
+
+    fun chooseDirectory(cwd: String, moveDraft: Boolean = false) {
         val state = _uiState.value
-        val open = state.transcript?.conversationId
-        val cwd = state.lastCwd
-            ?: state.summaries?.firstOrNull { it.id == open }?.cwd
-            ?: state.summaries?.firstNotNullOfOrNull { it.cwd }
-            ?: ""
+        if (state.directoryPicker == null) return
+        val key = draftKey(Destination.Folder(cwd)) ?: return
+        val fresh = state.fresh
+        if (moveDraft && fresh != null && fresh.cwd != cwd && fresh.draft.isNotEmpty()) {
+            if (drafts.containsKey(key) || key in sending) {
+                _uiState.update {
+                    it.copy(directoryPicker = it.directoryPicker?.copy(moveConflict = true))
+                }
+                return
+            }
+            draftKey(Destination.Folder(fresh.cwd))?.let { drafts.remove(it) }
+            saveDraft(key, fresh.draft)
+        }
+        directoryJob?.cancel()
+        stopTranscript()
         _uiState.update {
-            it.copy(newConversation = NewConversationState(cwd = cwd), banner = null)
+            it.copy(
+                directoryPicker = null,
+                transcript = null,
+                fresh = FreshComposerState(cwd, drafts[key].orEmpty(), sending = key in sending),
+                banner = null
+            )
         }
     }
 
-    fun editNewCwd(cwd: String) {
-        _uiState.update {
-            it.copy(newConversation = it.newConversation?.copy(cwd = cwd, error = null))
+    fun closeFresh() {
+        if (_uiState.value.fresh?.sending != true) {
+            _uiState.update { it.copy(fresh = null, banner = null) }
         }
     }
 
-    fun editNewPrompt(prompt: String) {
-        _uiState.update {
-            it.copy(newConversation = it.newConversation?.copy(prompt = prompt, error = null))
-        }
+    fun editFreshDraft(draft: String) {
+        val fresh = _uiState.value.fresh ?: return
+        val key = draftKey(Destination.Folder(fresh.cwd)) ?: return
+        if (fresh.sending) return
+        saveDraft(key, draft)
+        _uiState.update { it.copy(fresh = it.fresh?.copy(draft = draft)) }
     }
 
-    fun dismissNewConversation() {
-        _uiState.update { it.copy(newConversation = null) }
-    }
-
-    /**
-     * Start a trajectory: the host resolves the directory, mints the conversation there, and the
-     * app opens it. A host without a conversation model default refuses here, in the sheet's own
-     * words.
-     */
+    /** The first send is the only request that creates a conversation. */
     fun startNew() {
         val watching = client ?: return
-        val sheet = _uiState.value.newConversation ?: return
-        if (!sheet.canStart) return
-        _uiState.update { it.copy(newConversation = sheet.copy(starting = true, error = null)) }
+        val fresh = _uiState.value.fresh ?: return
+        val key = draftKey(Destination.Folder(fresh.cwd)) ?: return
+        val text = fresh.draft.trim()
+        if (text.isEmpty() || !sending.add(key)) return
+        _uiState.update { it.copy(fresh = fresh.copy(sending = true), banner = null) }
         viewModelScope.launch {
-            try {
-                val cwd = watching.resolveCwd(sheet.cwd.trim())
-                if (client !== watching) return@launch
-                val conversation = watching.run(sheet.prompt.trim(), cwd)
-                if (client !== watching) return@launch
-                settings.setLastCwd(cwd)
-                if (client !== watching) return@launch
-                _uiState.update { it.copy(newConversation = null, lastCwd = cwd, banner = null) }
-                open(conversation)
+            var failure: KeyClientException? = null
+            val conversation = try {
+                watching.run(text, fresh.cwd).also { spendDraft(key, fresh.draft) }
             } catch (error: KeyClientException) {
-                if (client !== watching) return@launch
-                _uiState.update { state ->
-                    val open = state.newConversation
-                    state.copy(
-                        newConversation = open?.copy(starting = false, error = error.message)
+                failure = error
+                null
+            } finally {
+                sending.remove(key)
+            }
+            if (client === watching && conversation != null) {
+                open(conversation)
+            } else if (draftKey(key.destination) == key && _uiState.value.fresh?.cwd == fresh.cwd) {
+                _uiState.update {
+                    it.copy(
+                        fresh = fresh.copy(draft = drafts[key].orEmpty(), sending = false),
+                        banner = failure?.let { error -> Banner(error.message.orEmpty()) }
+                            ?: it.banner
                     )
                 }
             }

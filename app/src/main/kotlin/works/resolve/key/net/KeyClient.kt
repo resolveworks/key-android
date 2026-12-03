@@ -41,7 +41,7 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
     private val sse: EventSource.Factory = EventSources.createFactory(http)
 
     /**
-     * Start a trajectory in a directory the host already resolved, and answer the id of the
+     * Ask the host to resolve the directory and start a trajectory, and answer the id of the
      * conversation it minted: the caller opens that transcript at once, before the summaries
      * stream has heard of it.
      */
@@ -50,14 +50,14 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
         return KeyJson.decodeFromString<RunReceipt>(answer).conversation
     }
 
-    /**
-     * Resolve a directory on the host: `path` may be relative to [cwd], and a path that is no
-     * directory there is the host's refusal, carried in the exception. Answers the absolute path
-     * a trajectory can start in.
-     */
-    suspend fun resolveCwd(path: String, cwd: String? = null): String {
-        val answer = post("/api/cwd", KeyJson.encodeToString(CwdRequest(path, cwd)))
-        return KeyJson.decodeFromString<CwdReceipt>(answer).cwd
+    /** Request path completions as if Tab were pressed, even for an empty or absolute prefix. */
+    internal suspend fun complete(cwd: String, text: String): Completion? {
+        val answer = post("/api/complete", KeyJson.encodeToString(CompleteRequest(cwd, text, true)))
+        return try {
+            KeyJson.decodeFromString<Completion?>(answer)
+        } catch (error: IllegalArgumentException) {
+            throw KeyClientException("POST /api/complete: invalid completion", error)
+        }
     }
 
     /** Message an existing conversation: steering it when busy, queueing otherwise. */
@@ -270,13 +270,10 @@ private data class RunRequest(val prompt: String, val cwd: String)
 private data class MessageRequest(val prompt: String)
 
 @Serializable
-private data class CwdRequest(val path: String, val cwd: String? = null)
+private data class CompleteRequest(val cwd: String, val text: String, val force: Boolean)
 
 @Serializable
 private data class RunReceipt(val conversation: Long)
-
-@Serializable
-private data class CwdReceipt(val cwd: String)
 
 private const val RECONNECT_BASE_MS = 250L
 private const val RECONNECT_MAX_MS = 5_000L

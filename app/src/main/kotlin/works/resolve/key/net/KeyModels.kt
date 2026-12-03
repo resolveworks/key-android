@@ -20,6 +20,13 @@ import kotlinx.serialization.json.double
  */
 val KeyJson: Json = Json { ignoreUnknownKeys = true }
 
+/** The prompt completion response. A null result means no matches. */
+@Serializable
+internal data class Completion(val items: List<CompletionItem>)
+
+@Serializable
+internal data class CompletionItem(val value: String, val label: String)
+
 /** One line in the transcript picker: a context's conversation, and where it stands. */
 @Serializable
 data class Summary(

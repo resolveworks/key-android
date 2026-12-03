@@ -24,21 +24,35 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import works.resolve.key.R
 
-/** The app: a list or transcript, with dialogs in their own windows. */
+/** The app: a list, local composer, or transcript, with dialogs in their own windows. */
 @Composable
 fun KeyApp(viewModel: KeyViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val transcript = state.transcript
+    val fresh = state.fresh
     // Keep the saveable scroll position even while the list isn't composed.
     val listState = key(state.hostUrl) { rememberLazyListState() }
 
     BackHandler(
-        enabled = transcript != null && state.newConversation == null && state.hostSettings == null,
-        onBack = viewModel::close
+        enabled = (transcript != null || fresh != null) &&
+            state.directoryPicker == null && state.hostSettings == null,
+        onBack = if (fresh != null) viewModel::closeFresh else viewModel::close
     )
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        if (transcript == null) {
+        if (fresh != null) {
+            key(fresh.cwd) {
+                FreshComposerScreen(
+                    fresh = fresh,
+                    banner = state.banner,
+                    onChangeDirectory = viewModel::changeFreshDirectory,
+                    onDraftChange = viewModel::editFreshDraft,
+                    onSend = viewModel::startNew,
+                    onRetry = viewModel::retry,
+                    onDismissError = viewModel::dismissError
+                )
+            }
+        } else if (transcript == null) {
             ConversationListScreen(
                 listState = listState,
                 hostUrl = state.hostUrl,
@@ -64,13 +78,15 @@ fun KeyApp(viewModel: KeyViewModel) {
             )
         }
 
-        state.newConversation?.let { sheet ->
-            NewConversationSheet(
-                state = sheet,
-                onCwdChange = viewModel::editNewCwd,
-                onPromptChange = viewModel::editNewPrompt,
-                onStart = viewModel::startNew,
-                onDismiss = viewModel::dismissNewConversation
+        state.directoryPicker?.let { picker ->
+            DirectoryPicker(
+                state = picker,
+                hasDraftToMove = !fresh?.draft.isNullOrEmpty(),
+                onFilter = viewModel::filterDirectory,
+                onChoose = viewModel::chooseDirectory,
+                onBrowse = viewModel::browseDirectory,
+                onConfirm = viewModel::confirmDirectory,
+                onDismiss = viewModel::dismissDirectoryPicker
             )
         }
         state.hostSettings?.let { dialog ->

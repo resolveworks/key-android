@@ -31,44 +31,21 @@ class KeyClientPostTest : WireTestHost() {
     }
 
     @Test
-    fun `resolveCwd posts the path and answers the host's directory`() {
+    fun `completion forces a host path prefix and tolerates null and extra fields`() {
         server.enqueue(
-            MockResponse().setResponseCode(200).setBody("""{"cwd":"/home/johan/Projects/key"}""")
+            MockResponse().setBody(
+                """{"prefix":"ke","items":[{"value":"key/","label":"key/","description":"folder"}]}"""
+            )
         )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"cwd":"/home/johan/Projects/key/app"}""")
-        )
+        server.enqueue(MockResponse().setBody("null"))
 
-        assertEquals("/home/johan/Projects/key", runBlocking { client.resolveCwd("./key") })
-        val plain = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", plain.method)
-        assertEquals("/api/cwd", plain.path)
-        assertEquals("""{"path":"./key"}""", plain.body.readUtf8())
-
-        // A relative path carries the directory it is relative to.
-        assertEquals(
-            "/home/johan/Projects/key/app",
-            runBlocking { client.resolveCwd("app", "/home/johan/Projects/key") }
-        )
-        val relative = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("/api/cwd", relative.path)
-        assertEquals(
-            """{"path":"app","cwd":"/home/johan/Projects/key"}""",
-            relative.body.readUtf8()
-        )
-    }
-
-    @Test
-    fun `a directory the host will not resolve fails with its own words`() {
-        server.enqueue(MockResponse().setResponseCode(500).setBody("ENOENT: no such directory"))
-
-        val error = assertFailsWith<KeyClientException> {
-            runBlocking { client.resolveCwd("/nowhere") }
-        }
-
-        assertTrue("ENOENT: no such directory" in error.message!!)
+        val result = runBlocking { client.complete("~/Projects", "ke") }
+        assertEquals(listOf(CompletionItem("key/", "key/")), result?.items)
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/api/complete", request.path)
+        assertEquals("""{"cwd":"~/Projects","text":"ke","force":true}""", request.body.readUtf8())
+        assertEquals(null, runBlocking { client.complete("~/Projects", "no match") })
     }
 
     @Test

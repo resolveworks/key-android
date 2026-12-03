@@ -331,13 +331,14 @@ private fun TranscriptFooter(
 
 /** Multi-line draft and inline actions. Send remains available to steer an active run. */
 @Composable
-private fun Composer(
+internal fun Composer(
     draft: String,
     sending: Boolean,
     streaming: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
-    onAbort: () -> Unit
+    onAbort: () -> Unit,
+    readOnly: Boolean = false
 ) {
     val hint = stringResource(R.string.composer_placeholder)
     val colors = MaterialTheme.colorScheme
@@ -354,6 +355,7 @@ private fun Composer(
             BasicTextField(
                 value = draft,
                 onValueChange = onDraftChange,
+                readOnly = readOnly,
                 modifier = Modifier.weight(1f).semantics { contentDescription = hint },
                 textStyle = textStyle.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.onSurface),

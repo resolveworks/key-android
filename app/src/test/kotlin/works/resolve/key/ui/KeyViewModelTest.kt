@@ -17,11 +17,13 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -84,7 +86,9 @@ class KeyViewModelTest {
     fun stop() {
         // A live view model would keep retrying the port this shutdown closes, for the rest of
         // the JVM run, and write over the next test's state with it.
-        viewModels.forEach { it.viewModelScope.cancel() }
+        val jobs = viewModels.map { it.viewModelScope.coroutineContext[Job]!! }
+        jobs.forEach { it.cancel() }
+        runBlocking { withTimeout(5_000) { jobs.joinAll() } }
         server.shutdown()
         scope.cancel()
         Dispatchers.resetMain()
@@ -252,41 +256,233 @@ class KeyViewModelTest {
     }
 
     @Test
-    fun `a new conversation resolves its directory and opens what the host minted`() {
+    fun `browsing filters just host folders and only Send creates a conversation`() {
+        reply = { path ->
+            when (path) {
+                "/api/complete" -> MockResponse().setBody(
+                    """{"items":[{"value":"key/","label":"key/"},{"value":"README","label":"README"}]}"""
+                )
+
+                "/api/run" -> MockResponse().setResponseCode(202).setBody("""{"conversation":42}""")
+
+                "/api/conversations/42" -> transcriptSse(snapshot(conversationId = 42))
+
+                "/api/conversations" -> sse(summaries(7))
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+
+        viewModel.newConversation()
+        val picker = viewModel.await { it.directoryPicker?.loading == false }.directoryPicker!!
+        assertEquals("~/Projects", picker.cwd)
+        assertEquals("~", picker.parent)
+        val folder = picker.folders.single()
+        assertEquals(HostFolder("key", "~/Projects/key"), folder)
+        viewModel.browseDirectory(folder.path)
+        val nested = viewModel.await { it.directoryPicker?.loading == false }.directoryPicker!!
+        viewModel.browseDirectory(nested.parent!!)
+        viewModel.filterDirectory("ke")
+        val filtered = viewModel.await {
+            it.directoryPicker?.loading == false && it.directoryPicker.query == "ke"
+        }.directoryPicker!!
+        assertEquals(picker.cwd, filtered.cwd)
+        assertTrue(
+            requests.filter { it.path == "/api/complete" }.any {
+                it.body.clone().readUtf8() == """{"cwd":"~/Projects","text":"\"ke","force":true}"""
+            }
+        )
+        viewModel.chooseDirectory(filtered.folders.single().path)
+        viewModel.editFreshDraft("fix the login bug")
+        assertNull(viewModel.uiState.value.transcript)
+        assertTrue(requests.none { it.path == "/api/run" })
+
+        viewModel.startNew()
+        viewModel.startNew()
+
+        val state = viewModel.await { it.transcript?.conversationId == 42L }
+        assertNull(state.fresh)
+        val run = requests.single { it.path == "/api/run" }
+        assertEquals(
+            """{"prompt":"fix the login bug","cwd":"~/Projects/key"}""",
+            run.body.readUtf8()
+        )
+        assertTrue(requests.none { it.path == "/api/cwd" })
+        viewModel.close()
+        viewModel.newConversation()
+        viewModel.chooseDirectory(folder.path)
+        assertEquals("", viewModel.uiState.value.fresh?.draft)
+    }
+
+    @Test
+    fun `unsent drafts follow their folders and their conversations independently`() {
+        val viewModel = connectedViewModel()
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        viewModel.editFreshDraft("draft for key")
+        viewModel.closeFresh()
+        viewModel.open(7)
+        viewModel.editDraft("draft for seven")
+        viewModel.open(8)
+        assertEquals("", viewModel.uiState.value.transcript?.draft)
+        viewModel.editDraft("draft for eight")
+        viewModel.close()
+        viewModel.open(7)
+        assertEquals("draft for seven", viewModel.uiState.value.transcript?.draft)
+        viewModel.open(8)
+        assertEquals("draft for eight", viewModel.uiState.value.transcript?.draft)
+        viewModel.close()
+        viewModel.newConversation()
+        viewModel.filterDirectory("/tmp/sub/../other/")
+        viewModel.confirmDirectory(moveDraft = false)
+        assertEquals("/tmp/other", viewModel.uiState.value.fresh?.cwd)
+        assertEquals("", viewModel.uiState.value.fresh?.draft)
+        viewModel.editFreshDraft("other draft")
+        viewModel.changeFreshDirectory()
+        viewModel.chooseDirectory("~/Projects/key", moveDraft = true)
+        assertTrue(viewModel.uiState.value.directoryPicker?.moveConflict == true)
+        viewModel.chooseDirectory("~/Projects/key")
+        assertEquals("draft for key", viewModel.uiState.value.fresh?.draft)
+        viewModel.changeFreshDirectory()
+        viewModel.chooseDirectory("/tmp/other")
+        assertEquals("other draft", viewModel.uiState.value.fresh?.draft)
+        assertTrue(requests.none { it.path == "/api/run" })
+    }
+
+    @Test
+    fun `a rejected first send leaves the draft in the folder and lets it be moved`() {
+        reply = { path ->
+            when (path) {
+                "/api/run" -> MockResponse().setResponseCode(500).setBody("not a directory")
+                "/api/conversations" -> sse(summaries(7))
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/typo")
+        viewModel.editFreshDraft("my prompt")
+        viewModel.startNew()
+        val failed = viewModel.await { it.banner != null && it.fresh?.sending == false }
+        assertTrue(failed.banner!!.message.contains("not a directory"))
+        assertEquals("my prompt", failed.fresh?.draft)
+        viewModel.changeFreshDirectory()
+        viewModel.chooseDirectory("~/Projects/key", moveDraft = true)
+        assertEquals("my prompt", viewModel.uiState.value.fresh?.draft)
+        viewModel.changeFreshDirectory()
+        viewModel.chooseDirectory("~/Projects/typo")
+        assertEquals("", viewModel.uiState.value.fresh?.draft)
+        assertEquals(1, requests.count { it.path == "/api/run" })
+    }
+
+    @Test
+    fun `a slow completion cannot replace a newer folder listing`() {
+        val firstRequested = CountDownLatch(1)
+        val first = AtomicBoolean(true)
         reply = { path ->
             when {
-                path == "/api/cwd" ->
-                    MockResponse().setResponseCode(
-                        200
-                    ).setBody("""{"cwd":"/home/johan/Projects/key"}""")
+                path == "/api/complete" && first.getAndSet(false) -> {
+                    firstRequested.countDown()
+                    MockResponse().setBody("""{"items":[{"value":"old/","label":"old/"}]}""")
+                        .setBodyDelay(500, TimeUnit.MILLISECONDS)
+                }
 
-                path == "/api/run" ->
-                    MockResponse().setResponseCode(202).setBody("""{"conversation":42}""")
-
-                path.startsWith(
-                    "/api/conversations/"
-                ) -> transcriptSse(snapshot(conversationId = 42, contextTokens = 0))
+                path == "/api/complete" -> MockResponse().setBody(
+                    """{"items":[{"value":"new/","label":"new/"}]}"""
+                )
 
                 else -> sse(summaries(7))
             }
         }
-        runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = newViewModel()
-        viewModel.await { it.summaries != null }
-
+        val viewModel = connectedViewModel()
         viewModel.newConversation()
-        viewModel.editNewCwd("./key")
-        viewModel.editNewPrompt("fix the login bug")
-        viewModel.startNew()
-
-        val state = viewModel.await { it.transcript?.conversationId == 42L }
-        assertNull(state.newConversation)
-        assertEquals("/home/johan/Projects/key", state.lastCwd)
-        val run = requests.single { it.path == "/api/run" }
+        assertTrue(firstRequested.await(5, TimeUnit.SECONDS))
+        viewModel.browseDirectory("~")
+        viewModel.await { it.directoryPicker?.loading == false }
+        runBlocking { delay(600) }
         assertEquals(
-            """{"prompt":"fix the login bug","cwd":"/home/johan/Projects/key"}""",
-            run.body.readUtf8()
+            listOf(HostFolder("new", "~/new")),
+            viewModel.uiState.value.directoryPicker?.folders
         )
+    }
+
+    @Test
+    fun `drafts are isolated when two hosts have the same paths and conversation IDs`() {
+        val viewModel = connectedViewModel()
+        val firstHost = viewModel.uiState.value.hostUrl!!
+        fun switchHost(url: String) {
+            viewModel.openSettings()
+            viewModel.editHostUrl(url)
+            viewModel.saveHost()
+        }
+
+        val cwd = "~/Projects/key"
+        viewModel.open(7)
+        viewModel.editDraft("first host's conversation")
+        viewModel.close()
+        viewModel.newConversation()
+        viewModel.chooseDirectory(cwd)
+        viewModel.editFreshDraft("first host's folder")
+        viewModel.closeFresh()
+        MockWebServer().use { otherHost ->
+            otherHost.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = missing()
+            }
+            switchHost(otherHost.url("/").toString())
+            viewModel.open(7)
+            assertEquals("", viewModel.uiState.value.transcript?.draft)
+            viewModel.close()
+            viewModel.newConversation()
+            viewModel.chooseDirectory(cwd)
+            assertEquals("", viewModel.uiState.value.fresh?.draft)
+            viewModel.closeFresh()
+            switchHost(firstHost)
+        }
+        viewModel.open(7)
+        assertEquals("first host's conversation", viewModel.uiState.value.transcript?.draft)
+        viewModel.close()
+        viewModel.newConversation()
+        viewModel.chooseDirectory(cwd)
+        assertEquals("first host's folder", viewModel.uiState.value.fresh?.draft)
+    }
+
+    @Test
+    fun `typing after a send survives closing and reopening the conversation mid-request`() {
+        val requested = CountDownLatch(1)
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(7))
+
+                "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
+
+                "/api/conversations/7/messages" -> {
+                    requested.countDown()
+                    MockResponse().setResponseCode(202).setHeadersDelay(500, TimeUnit.MILLISECONDS)
+                }
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(7)
+        viewModel.editDraft("sent words")
+        viewModel.send()
+        assertTrue(requested.await(5, TimeUnit.SECONDS))
+        viewModel.close()
+        viewModel.open(7)
+        assertTrue(viewModel.uiState.value.transcript?.sending == true)
+        viewModel.editDraft("new draft")
+        viewModel.send()
+
+        val finished = viewModel.await { it.transcript?.sending == false }
+        assertEquals("new draft", finished.transcript?.draft)
+        assertEquals(1, requests.count { it.path == "/api/conversations/7/messages" })
+    }
+
+    private fun connectedViewModel(): KeyViewModel {
+        runBlocking { settings.setHostUrl(server.url("/").toString()) }
+        return newViewModel().also { it.await { state -> state.hostUrl != null } }
     }
 
     /** Wait for the state an intent should produce, and fail at the timeout when it never comes. */

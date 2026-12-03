@@ -24,9 +24,18 @@
     <string name="stop">Stop</string>
 
     <!-- A fresh trajectory -->
-    <string name="directory">Directory</string>
-    <string name="prompt">Prompt</string>
-    <string name="start">Start</string>
+    <string name="choose_directory">Choose a folder</string>
+    <string name="folder_filter">Filter folders or enter a path</string>
+    <string name="folder_gestures">Tap to compose. Touch and hold to browse.</string>
+    <string name="parent_folder">.. (parent folder)</string>
+    <string name="open_folder_composer">Open composer</string>
+    <string name="browse_folder">Browse folder</string>
+    <string name="use_this_folder">Use this folder</string>
+    <string name="use_path">Use path</string>
+    <string name="no_folders">No matching folders</string>
+    <string name="change_directory">Working directory: %1$s</string>
+    <string name="move_draft">Move draft to the selected folder</string>
+    <string name="draft_exists">That folder already has a draft. Turn off Move draft to open it.</string>
     <string name="starting">Starting…</string>
     <string name="cancel">Cancel</string>
 

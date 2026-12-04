@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,8 +35,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,6 +69,7 @@ internal fun TranscriptScreen(
     onLoadHistory: (LongRange) -> Unit,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    onDequeue: () -> Unit,
     onAbort: () -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
@@ -71,6 +77,7 @@ internal fun TranscriptScreen(
     onChangeDirectory: (() -> Unit)?
 ) {
     val frame = transcript?.frame
+    val queued = remember(frame) { frame?.view?.let(KeyDocs::queuedMessages).orEmpty() }
     val history = transcript?.history
     val rows = remember(frame, history) {
         if (frame != null && history != null) {
@@ -122,10 +129,12 @@ internal fun TranscriptScreen(
         )
         Composer(
             draft = transcript?.draft ?: fresh?.draft.orEmpty(),
-            sending = transcript?.sending ?: (fresh?.sending == true),
+            transferringDraft = transcript?.transferringDraft ?: (fresh?.sending == true),
+            queued = queued,
             streaming = streaming,
             onDraftChange = onDraftChange,
             onSend = onSend,
+            onDequeue = onDequeue,
             onAbort = onAbort,
             readOnly = fresh?.sending == true
         )
@@ -383,67 +392,115 @@ private fun TranscriptFooter(
 @Composable
 private fun Composer(
     draft: String,
-    sending: Boolean,
+    transferringDraft: Boolean,
+    queued: List<String>,
     streaming: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    onDequeue: () -> Unit,
     onAbort: () -> Unit,
     readOnly: Boolean = false
 ) {
     val hint = stringResource(R.string.composer_placeholder)
     val colors = MaterialTheme.colorScheme
     val textStyle = MaterialTheme.typography.bodyLarge
+    val draftFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         color = colors.surfaceContainerHigh,
         shape = MaterialTheme.shapes.extraLarge
     ) {
-        Row(
-            modifier = Modifier.padding(end = 4.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                readOnly = readOnly,
-                modifier = Modifier.weight(1f).semantics { contentDescription = hint },
-                textStyle = textStyle.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.onSurface),
-                maxLines = 6,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Default
-                ),
-                decorationBox = { innerTextField ->
-                    Box(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)) {
-                        if (draft.isEmpty()) {
-                            Text(
-                                text = hint,
-                                modifier = Modifier.clearAndSetSemantics { },
-                                style = textStyle,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+        Column {
+            if (queued.isNotEmpty()) {
+                ComposerQueue(queued, enabled = !transferringDraft) {
+                    onDequeue()
+                    if (draftFocus.requestFocus()) keyboard?.show()
+                }
+            }
+            Row(
+                modifier = Modifier.padding(end = 4.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    readOnly = readOnly,
+                    modifier = Modifier.weight(1f).focusRequester(draftFocus)
+                        .semantics { contentDescription = hint },
+                    textStyle = textStyle.copy(color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.onSurface),
+                    maxLines = 6,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Default
+                    ),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = hint,
+                                    modifier = Modifier.clearAndSetSemantics { },
+                                    style = textStyle,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
                         }
-                        innerTextField()
+                    }
+                )
+                if (streaming) {
+                    IconButton(onClick = onAbort) {
+                        Icon(
+                            painterResource(R.drawable.ic_stop),
+                            contentDescription = stringResource(R.string.stop)
+                        )
                     }
                 }
-            )
-            if (streaming) {
-                IconButton(onClick = onAbort) {
+                IconButton(onClick = onSend, enabled = draft.isNotBlank() && !transferringDraft) {
                     Icon(
-                        painterResource(R.drawable.ic_stop),
-                        contentDescription = stringResource(R.string.stop)
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = stringResource(R.string.send)
                     )
                 }
             }
-            IconButton(onClick = onSend, enabled = draft.isNotBlank() && !sending) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Send,
-                    contentDescription = stringResource(R.string.send)
-                )
-            }
         }
     }
+}
+
+/** The queue is one action, even when it shows two separate previews. */
+@Composable
+private fun ComposerQueue(queued: List<String>, enabled: Boolean, onDequeue: () -> Unit) {
+    val previews = if (queued.size > 2) {
+        listOf(stringResource(R.string.queued_message_count, queued.size))
+    } else {
+        queued.map { it.trim().ifEmpty { stringResource(R.string.queued_message_without_text) } }
+    }
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.edit_queued_messages),
+                onClick = onDequeue
+            )
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        for (preview in previews) {
+            Text(
+                text = preview,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
 }

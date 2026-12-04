@@ -23,6 +23,9 @@
     <string name="tool_succeeded">succeeded</string>
     <string name="tool_failed">failed</string>
     <string name="composer_placeholder">Message…</string>
+    <string name="queued_message_count">Queued · %1$d</string>
+    <string name="queued_message_without_text">Message without text</string>
+    <string name="edit_queued_messages">Edit queued messages</string>
     <string name="send">Send</string>
     <string name="stop">Stop</string>
 

@@ -51,8 +51,8 @@ data class TranscriptState(
     val history: TranscriptHistory = TranscriptHistory(),
     val loadingHistory: Boolean = false,
     val draft: String = "",
-    /** A message is on its way; the draft leaves only once the host takes it. */
-    val sending: Boolean = false
+    /** Only one send or dequeue for this draft can be in flight. */
+    val transferringDraft: Boolean = false
 )
 
 /** One local draft and the status of sending its first message. */
@@ -101,7 +101,7 @@ class KeyViewModel(
     private data class DraftKey(val host: String, val destination: Destination)
 
     private val drafts = mutableMapOf<DraftKey, String>()
-    private val sending = mutableSetOf<DraftKey>()
+    private val draftTransfers = mutableSetOf<DraftKey>()
 
     private fun draftKey(destination: Destination): DraftKey? =
         _uiState.value.hostUrl?.let { DraftKey(it.trimEnd('/'), destination) }
@@ -174,7 +174,7 @@ class KeyViewModel(
                 transcript = TranscriptState(
                     conversationId,
                     draft = drafts[key].orEmpty(),
-                    sending = key in sending
+                    transferringDraft = key in draftTransfers
                 ),
                 fresh = null,
                 directoryPicker = null,
@@ -252,32 +252,63 @@ class KeyViewModel(
 
     /** Queue or steer the open conversation; the draft leaves only once the host takes it. */
     fun send() {
+        val open = _uiState.value.transcript ?: return
+        val text = open.draft.trim()
+        if (text.isEmpty()) return
+        transferTranscriptDraft(open.conversationId) { key ->
+            message(open.conversationId, text)
+            spendDraft(key, open.draft)
+        }
+    }
+
+    /** Take back the host's pending queue without interrupting or replacing the current draft. */
+    fun dequeue() {
+        val open = _uiState.value.transcript ?: return
+        val view = open.frame?.view ?: return
+        if (KeyDocs.queuedMessages(view).isEmpty()) return
+        transferTranscriptDraft(open.conversationId) { key ->
+            val messages = dequeue(open.conversationId).filter(String::isNotBlank)
+            if (messages.isNotEmpty()) {
+                // The previews may have changed, and the user may have typed during the POST.
+                saveDraft(key, (messages + listOfNotNull(drafts[key])).joinToString("\n\n"))
+            }
+        }
+    }
+
+    private fun transferTranscriptDraft(
+        conversationId: Long,
+        transfer: suspend KeyClient.(DraftKey) -> Unit
+    ) {
         val watching = client ?: return
-        val transcript = _uiState.value.transcript ?: return
-        val key = draftKey(Destination.Conversation(transcript.conversationId)) ?: return
-        val text = transcript.draft.trim()
-        if (text.isEmpty() || !sending.add(key)) return
-        _uiState.update { it.copy(transcript = transcript.copy(sending = true), banner = null) }
+        val key = draftKey(Destination.Conversation(conversationId)) ?: return
+        if (!draftTransfers.add(key)) return
+        _uiState.update {
+            it.copy(transcript = it.transcript?.copy(transferringDraft = true), banner = null)
+        }
         viewModelScope.launch {
             var failure: KeyClientException? = null
             try {
-                watching.message(transcript.conversationId, text)
-                spendDraft(key, transcript.draft)
+                watching.transfer(key)
             } catch (error: KeyClientException) {
                 failure = error
             } finally {
-                sending.remove(key)
-                // The user may have closed and reopened this conversation during the POST.
-                val open = _uiState.value.transcript
-                if (open != null &&
-                    draftKey(Destination.Conversation(open.conversationId)) == key
-                ) {
-                    _uiState.update {
-                        it.copy(
-                            transcript = open.copy(draft = drafts[key].orEmpty(), sending = false),
-                            banner = failure?.let { error -> Banner(error.message.orEmpty()) }
-                                ?: it.banner
+                draftTransfers.remove(key)
+                // A POST can change the host's state even after we leave. Save its result to that
+                // conversation's draft, but publish it only if that draft is the one now open.
+                _uiState.update { state ->
+                    val open = state.transcript
+                    if (open?.conversationId == conversationId &&
+                        state.hostUrl?.trimEnd('/') == key.host
+                    ) {
+                        state.copy(
+                            transcript = open.copy(
+                                draft = drafts[key].orEmpty(),
+                                transferringDraft = false
+                            ),
+                            banner = failure?.let { Banner(it.message.orEmpty()) } ?: state.banner
                         )
+                    } else {
+                        state
                     }
                 }
             }
@@ -422,7 +453,7 @@ class KeyViewModel(
         val key = draftKey(Destination.Folder(cwd)) ?: return
         val fresh = state.fresh
         if (moveDraft && fresh != null && fresh.cwd != cwd && fresh.draft.isNotEmpty()) {
-            if (drafts.containsKey(key) || key in sending) {
+            if (drafts.containsKey(key) || key in draftTransfers) {
                 _uiState.update {
                     it.copy(directoryPicker = it.directoryPicker?.copy(moveConflict = true))
                 }
@@ -448,7 +479,7 @@ class KeyViewModel(
                 fresh = FreshComposerState(
                     cwd = cwd,
                     draft = drafts[key].orEmpty(),
-                    sending = key in sending,
+                    sending = key in draftTransfers,
                     defaults = it.fresh?.defaults
                 ),
                 banner = null
@@ -505,7 +536,7 @@ class KeyViewModel(
         val fresh = _uiState.value.fresh ?: return
         val key = draftKey(Destination.Folder(fresh.cwd)) ?: return
         val text = fresh.draft.trim()
-        if (text.isEmpty() || !sending.add(key)) return
+        if (text.isEmpty() || !draftTransfers.add(key)) return
         _uiState.update { it.copy(fresh = fresh.copy(sending = true), banner = null) }
         viewModelScope.launch {
             var failure: KeyClientException? = null
@@ -515,7 +546,7 @@ class KeyViewModel(
                 failure = error
                 null
             } finally {
-                sending.remove(key)
+                draftTransfers.remove(key)
             }
             if (client === watching && conversation != null) {
                 open(conversation)

@@ -254,7 +254,102 @@ class KeyViewModelTest {
         val state = viewModel.await { it.banner != null }
         assertTrue("no conversation model" in state.banner!!.message)
         assertEquals("and another thing", state.transcript!!.draft)
-        assertFalse(state.transcript.sending)
+        assertFalse(state.transcript.transferringDraft)
+    }
+
+    @Test
+    fun `dequeue restores only the host's withdrawn messages above the latest draft`() {
+        val requested = CountDownLatch(1)
+        val respond = CountDownLatch(1)
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+
+                "/api/conversations/3" -> transcriptWithQueue()
+
+                "/api/conversations/3/dequeue" -> {
+                    requested.countDown()
+                    respond.await(5, TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"messages":["second","third"]}""")
+                }
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.transcript?.hasQueuedMessages() == true }
+        viewModel.editDraft("draft")
+        viewModel.dequeue()
+        try {
+            assertTrue(requested.await(5, TimeUnit.SECONDS))
+            assertTrue(viewModel.uiState.value.transcript?.transferringDraft == true)
+            viewModel.editDraft("draft with more typing")
+            viewModel.send()
+            viewModel.dequeue()
+        } finally {
+            respond.countDown()
+        }
+
+        val restored = viewModel.await { it.transcript?.transferringDraft == false }
+        assertEquals("second\n\nthird\n\ndraft with more typing", restored.transcript?.draft)
+        assertNull(restored.banner)
+        assertEquals(
+            listOf("/api/conversations/3/dequeue"),
+            requests.filter {
+                it.method == "POST"
+            }.map { it.path }
+        )
+    }
+
+    @Test
+    fun `an empty dequeue does not copy stale previews into the draft`() {
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+                "/api/conversations/3" -> transcriptWithQueue()
+                "/api/conversations/3/dequeue" -> MockResponse().setBody("""{"messages":[]}""")
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.transcript?.hasQueuedMessages() == true }
+        viewModel.editDraft("keep this")
+        viewModel.dequeue()
+
+        val state = viewModel.await { it.transcript?.transferringDraft == false }
+        assertEquals("keep this", state.transcript?.draft)
+        assertNull(state.banner)
+        assertEquals(1, requests.count { it.path == "/api/conversations/3/dequeue" })
+    }
+
+    @Test
+    fun `a rejected dequeue leaves the draft and previews alone`() {
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+
+                "/api/conversations/3" -> transcriptWithQueue()
+
+                "/api/conversations/3/dequeue" ->
+                    MockResponse().setResponseCode(500).setBody("cannot withdraw messages")
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.transcript?.hasQueuedMessages() == true }
+        viewModel.editDraft("keep this")
+        viewModel.dequeue()
+
+        val state = viewModel.await { it.banner != null }
+        assertTrue("cannot withdraw messages" in state.banner!!.message)
+        assertFalse(state.banner.retryable)
+        assertEquals("keep this", state.transcript?.draft)
+        assertTrue(state.transcript?.hasQueuedMessages() == true)
+        assertFalse(state.transcript.transferringDraft)
     }
 
     @Test
@@ -617,14 +712,26 @@ class KeyViewModelTest {
         assertTrue(requested.await(5, TimeUnit.SECONDS))
         viewModel.close()
         viewModel.open(7)
-        assertTrue(viewModel.uiState.value.transcript?.sending == true)
+        assertTrue(viewModel.uiState.value.transcript?.transferringDraft == true)
         viewModel.editDraft("new draft")
         viewModel.send()
 
-        val finished = viewModel.await { it.transcript?.sending == false }
+        val finished = viewModel.await { it.transcript?.transferringDraft == false }
         assertEquals("new draft", finished.transcript?.draft)
         assertEquals(1, requests.count { it.path == "/api/conversations/7/messages" })
     }
+
+    private fun transcriptWithQueue(): MockResponse = transcriptSse(
+        snapshot(),
+        "delta" to """{"ops":[["s",["docs","pi.inbox"],{"items":[
+            {"id":1,"mode":"steer","content":"first"},
+            {"id":2,"mode":"steer","content":"second"},
+            {"id":3,"mode":"steer","content":"third"}]}]]}"""
+            .lineSequence().joinToString("") { it.trim() }
+    )
+
+    private fun TranscriptState.hasQueuedMessages(): Boolean =
+        frame?.view?.let(KeyDocs::queuedMessages).orEmpty().isNotEmpty()
 
     private fun connectedViewModel(): KeyViewModel {
         runBlocking { settings.setHostUrl(server.url("/").toString()) }

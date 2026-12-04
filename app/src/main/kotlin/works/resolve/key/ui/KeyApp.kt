@@ -77,6 +77,7 @@ fun KeyApp(viewModel: KeyViewModel) {
                     viewModel::editDraft
                 },
                 onSend = if (fresh != null) viewModel::startNew else viewModel::send,
+                onDequeue = viewModel::dequeue,
                 onAbort = viewModel::abort,
                 onRetry = viewModel::retry,
                 onDismissError = viewModel::dismissError,

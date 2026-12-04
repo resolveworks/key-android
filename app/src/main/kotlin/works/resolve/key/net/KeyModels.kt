@@ -255,6 +255,19 @@ object KeyDocs {
     fun agent(view: ConversationView): AgentDoc? =
         view.docs["pi.agent"]?.let { KeyJson.decodeFromJsonElement<AgentDoc>(it) }
 
+    /** pi.inbox: pending user input in host order, not the queued internal writes. */
+    internal fun queuedMessages(view: ConversationView): List<String> {
+        val inbox = view.docs["pi.inbox"] as? JsonObject ?: return emptyList()
+        val items = inbox["items"] as? JsonArray ?: return emptyList()
+        return items.mapNotNull { item ->
+            val record = item as? JsonObject ?: return@mapNotNull null
+            when (record.stringField("mode")) {
+                "steer", "followUp" -> record["content"]?.let(::contentText)
+                else -> null
+            }
+        }
+    }
+
     /** The live doc, when the conversation is running one. */
     fun live(view: ConversationView): LiveDoc? =
         view.docs["pi.live"]?.let { KeyJson.decodeFromJsonElement<LiveDoc>(it) }

@@ -70,6 +70,34 @@ class KeyClientSseTest : WireTestHost() {
     }
 
     @Test
+    fun `queued text comes and goes with inbox deltas rather than transcript entries`() {
+        server.enqueue(
+            transcriptSse(
+                snapshot(),
+                "delta" to """{"ops":[["s",["docs","pi.inbox"],{"items":[
+                    {"id":1,"mode":"steer","content":"first"},
+                    {"id":2,"mode":"write","entry":{}},
+                    {"id":3,"mode":"followUp","content":[{"type":"text","text":"next"}]}]}]]}"""
+                    .lineSequence().joinToString("") { it.trim() },
+                "delta" to """{"ops":[["p",["docs","pi.inbox","items"],0,1,[]],
+                    ["p",["entries"],0,0,[${userEntry(4, "first")}]]]}"""
+                    .lineSequence().joinToString("") { it.trim() }
+            )
+        )
+
+        val frames = runBlocking {
+            withTimeout(5_000) { client.conversation(3).take(3).toList() }
+        }
+
+        assertEquals(
+            listOf(emptyList(), listOf("first", "next"), listOf("next")),
+            frames.map { KeyDocs.queuedMessages(it.view) }
+        )
+        assertTrue(frames[1].view.entries.isEmpty())
+        assertEquals(listOf(4L), frames[2].view.entries.map { it.id })
+    }
+
+    @Test
     fun `a reconnect starts with a new snapshot that need not overlap`() {
         server.enqueue(transcriptSse(snapshot(userEntry(1, "first"), branch = "main")))
         server.enqueue(transcriptSse(snapshot(userEntry(9, "after reconnect"), before = 4)))

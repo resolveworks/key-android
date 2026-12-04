@@ -79,6 +79,17 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
         )
     }
 
+    /** Take back only the messages the host could still withdraw, without stopping the run. */
+    internal suspend fun dequeue(conversationId: Long): List<String> {
+        val path = "/api/conversations/$conversationId/dequeue"
+        val body = post(path, "")
+        return try {
+            KeyJson.decodeFromString<DequeueReceipt>(body).messages
+        } catch (error: IllegalArgumentException) {
+            throw KeyClientException("POST $path: invalid dequeue receipt", error)
+        }
+    }
+
     /** Interrupt a conversation: abort its current run, and nothing else. */
     suspend fun abort(conversationId: Long) {
         post("/api/conversations/$conversationId/abort", "")
@@ -279,6 +290,9 @@ private data class RunRequest(val prompt: String, val cwd: String)
 
 @Serializable
 private data class MessageRequest(val prompt: String)
+
+@Serializable
+private data class DequeueReceipt(val messages: List<String>)
 
 @Serializable
 private data class CompleteRequest(val cwd: String, val text: String, val force: Boolean)

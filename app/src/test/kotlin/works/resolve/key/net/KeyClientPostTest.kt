@@ -61,6 +61,28 @@ class KeyClientPostTest : WireTestHost() {
     }
 
     @Test
+    fun `dequeue posts with no body and returns the withdrawn text in order`() {
+        server.enqueue(MockResponse().setBody("""{"messages":["one","two"],"extra":true}"""))
+        server.enqueue(MockResponse().setBody("""{"messages":[]}"""))
+
+        assertEquals(listOf("one", "two"), runBlocking { client.dequeue(7) })
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/api/conversations/7/dequeue", request.path)
+        assertEquals("", request.body.readUtf8())
+        assertEquals(emptyList(), runBlocking { client.dequeue(7) })
+    }
+
+    @Test
+    fun `an invalid dequeue receipt is surfaced as a host failure`() {
+        server.enqueue(MockResponse().setBody("""{"messages":null}"""))
+
+        val error = assertFailsWith<KeyClientException> { runBlocking { client.dequeue(7) } }
+
+        assertTrue("invalid dequeue receipt" in error.message.orEmpty())
+    }
+
+    @Test
     fun `abort posts to the conversation with no body`() {
         server.enqueue(MockResponse().setResponseCode(202))
         server.enqueue(MockResponse().setResponseCode(202))

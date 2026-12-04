@@ -80,14 +80,20 @@ internal fun snapshot(
     conversationId: Long = 3,
     before: Long? = null,
     contextTokens: Long = 12000,
-    branch: String? = null
+    branch: String? = null,
+    cwd: String? = null
 ): Pair<String, String> = "snapshot" to buildJsonObject {
     put(
         "view",
         buildJsonObject {
             put("conversation", buildJsonObject { put("id", conversationId) })
             put("entries", JsonArray(entries.toList()))
-            put("docs", buildJsonObject { })
+            put(
+                "docs",
+                buildJsonObject {
+                    cwd?.let { put("pi.agent", buildJsonObject { put("cwd", it) }) }
+                }
+            )
             before?.let { put("before", it) }
         }
     )

@@ -67,6 +67,7 @@ internal fun TranscriptScreen(
     onAbort: () -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
+    onNewConversationHere: () -> Unit,
     onChangeDirectory: (() -> Unit)?
 ) {
     val frame = transcript?.frame
@@ -108,7 +109,16 @@ internal fun TranscriptScreen(
             contextWindow = frame?.stats?.contextWindow ?: fresh?.defaults?.contextWindow ?: 0,
             contextTokens = frame?.contextTokens ?: 0,
             streaming = streaming,
-            onChangeDirectory = onChangeDirectory
+            pathClickLabel = if (fresh != null) {
+                R.string.change_directory
+            } else {
+                R.string.new_conversation_here
+            },
+            onPathClick = when {
+                fresh != null -> onChangeDirectory
+                !agent?.cwd.isNullOrBlank() -> onNewConversationHere
+                else -> null
+            }
         )
         Composer(
             draft = transcript?.draft ?: fresh?.draft.orEmpty(),
@@ -313,7 +323,8 @@ private fun TranscriptFooter(
     contextWindow: Long,
     contextTokens: Long,
     streaming: Boolean,
-    onChangeDirectory: (() -> Unit)?
+    @StringRes pathClickLabel: Int,
+    onPathClick: (() -> Unit)?
 ) {
     val place = buildString {
         append(agent?.cwd ?: "—")
@@ -321,11 +332,11 @@ private fun TranscriptFooter(
     }
     val model = agent?.model?.modelId.orEmpty()
     val thinking = agent?.thinkingLevel?.let { " • $it" }.orEmpty()
-    val placeModifier = if (onChangeDirectory != null) {
+    val placeModifier = if (onPathClick != null) {
         Modifier.fillMaxWidth().clickable(
             role = Role.Button,
-            onClickLabel = stringResource(R.string.change_directory),
-            onClick = onChangeDirectory
+            onClickLabel = stringResource(pathClickLabel),
+            onClick = onPathClick
         )
     } else {
         Modifier

@@ -343,6 +343,46 @@ class KeyViewModelTest {
     }
 
     @Test
+    fun `the transcript path opens a fresh composer there without the picker`() {
+        val cwd = "/tmp/current project"
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+                "/api/conversations/3" -> transcriptSse(snapshot(branch = "main", cwd = cwd))
+                "/api/run" -> MockResponse().setResponseCode(202).setBody("""{"conversation":42}""")
+                "/api/conversations/42" -> transcriptSse(snapshot(conversationId = 42, cwd = cwd))
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.transcript?.frame != null }
+        viewModel.editDraft("original draft")
+
+        viewModel.newConversationHere()
+        val state = viewModel.uiState.value
+        assertNull(state.transcript)
+        assertNull(state.directoryPicker)
+        assertEquals(cwd, state.fresh?.cwd)
+        assertEquals("", state.fresh?.draft)
+        viewModel.editFreshDraft("first message")
+        assertTrue(requests.none { it.path == "/api/complete" || it.path == "/api/run" })
+
+        viewModel.goBack()
+        val restored = viewModel.await { it.transcript?.frame != null }
+        assertNull(restored.fresh)
+        assertEquals(3L, restored.transcript?.conversationId)
+        assertEquals("original draft", restored.transcript?.draft)
+
+        viewModel.newConversationHere()
+        assertEquals("first message", viewModel.uiState.value.fresh?.draft)
+        viewModel.startNew()
+        viewModel.await { it.transcript?.conversationId == 42L }
+        val run = requests.single { it.path == "/api/run" }
+        assertEquals("""{"prompt":"first message","cwd":"$cwd"}""", run.body.readUtf8())
+    }
+
+    @Test
     fun `back retraces browsed folders and restores the picker behind an unsent composer`() {
         reply = { path ->
             when (path) {

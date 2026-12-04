@@ -14,6 +14,7 @@ import works.resolve.key.data.SettingsRepository
 import works.resolve.key.net.Frame
 import works.resolve.key.net.KeyClient
 import works.resolve.key.net.KeyClientException
+import works.resolve.key.net.KeyDocs
 import works.resolve.key.net.NewConversationDefaults
 import works.resolve.key.net.Summary
 
@@ -87,9 +88,10 @@ class KeyViewModel(
     private var directoryJob: Job? = null
     private var newConversationDefaultsJob: Job? = null
 
-    // Earlier folders in the open picker, and the picker trail underneath an unsent composer.
+    // Earlier folders in the open picker, and where Back goes from an unsent composer.
     private var directoryTrail = emptyList<DirectoryPickerState>()
     private var composerReturnTrail = emptyList<DirectoryPickerState>()
+    private var composerReturnConversation: Long? = null
 
     private sealed interface Destination {
         data class Folder(val path: String) : Destination
@@ -128,7 +130,7 @@ class KeyViewModel(
     private fun connect(hostUrl: String, next: KeyClient = clientFor(hostUrl)) {
         summariesJob?.cancel()
         stopTranscript()
-        resetDirectoryNavigation()
+        resetComposerNavigation()
         newConversationDefaultsJob?.cancel()
         client = next
         _uiState.update {
@@ -164,7 +166,7 @@ class KeyViewModel(
         if (client == null) return
         val key = draftKey(Destination.Conversation(conversationId)) ?: return
         stopTranscript()
-        resetDirectoryNavigation()
+        resetComposerNavigation()
         newConversationDefaultsJob?.cancel()
         transcriptOwner = Any()
         _uiState.update {
@@ -304,8 +306,21 @@ class KeyViewModel(
     }
 
     fun newConversation() {
-        resetDirectoryNavigation()
+        resetComposerNavigation()
         completeDirectory(DirectoryPickerState(HostDirectory.PROJECTS))
+    }
+
+    /** Skip the folder picker and use the working directory shown in the transcript. */
+    fun newConversationHere() {
+        val state = _uiState.value
+        val transcript = state.transcript ?: return
+        if (state.directoryPicker != null) return
+        val cwd = transcript.frame?.view?.let(KeyDocs::agent)?.cwd
+        if (cwd.isNullOrBlank()) return
+        val key = draftKey(Destination.Folder(cwd)) ?: return
+        resetComposerNavigation()
+        composerReturnConversation = transcript.conversationId
+        openFreshComposer(cwd, key)
     }
 
     fun changeFreshDirectory() {
@@ -365,10 +380,11 @@ class KeyViewModel(
         }
     }
 
-    private fun resetDirectoryNavigation() {
+    private fun resetComposerNavigation() {
         directoryJob?.cancel()
         directoryTrail = emptyList()
         composerReturnTrail = emptyList()
+        composerReturnConversation = null
     }
 
     private fun backFromDirectoryPicker() {
@@ -417,6 +433,10 @@ class KeyViewModel(
         }
         // Changing the folder updates the existing composer rather than stacking a second one.
         if (fresh == null) composerReturnTrail = directoryTrail + picker
+        openFreshComposer(cwd, key)
+    }
+
+    private fun openFreshComposer(cwd: String, key: DraftKey) {
         directoryTrail = emptyList()
         directoryJob?.cancel()
         newConversationDefaultsJob?.cancel()
@@ -459,6 +479,11 @@ class KeyViewModel(
 
     private fun closeFresh() {
         if (_uiState.value.fresh?.sending != false) return
+        val conversation = composerReturnConversation
+        if (conversation != null) {
+            open(conversation)
+            return
+        }
         newConversationDefaultsJob?.cancel()
         val picker = composerReturnTrail.lastOrNull()
         directoryTrail = composerReturnTrail.dropLast(1)

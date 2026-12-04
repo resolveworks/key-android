@@ -80,6 +80,7 @@ fun KeyApp(viewModel: KeyViewModel) {
                 onAbort = viewModel::abort,
                 onRetry = viewModel::retry,
                 onDismissError = viewModel::dismissError,
+                onNewConversationHere = viewModel::newConversationHere,
                 onChangeDirectory = if (fresh?.sending == false) {
                     viewModel::changeFreshDirectory
                 } else {

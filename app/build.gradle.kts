@@ -18,6 +18,22 @@ android {
         versionName = "0.1.0"
     }
 
+    // CI supplies release signing credentials; local builds can remain unsigned.
+    val releaseKeystore = providers.environmentVariable("KEY_ANDROID_KEYSTORE").orNull
+    val releaseSigning = releaseKeystore?.let { path ->
+        signingConfigs.create("release") {
+            storeFile = file(path)
+            storePassword = providers.environmentVariable("KEY_ANDROID_KEYSTORE_PASSWORD").orNull
+            keyAlias = providers.environmentVariable("KEY_ANDROID_KEY_ALIAS").orNull
+            keyPassword = providers.environmentVariable("KEY_ANDROID_KEY_PASSWORD").orNull
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = releaseSigning
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

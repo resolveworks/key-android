@@ -1,5 +1,6 @@
 package works.resolve.key.ui
 
+import android.content.ClipData
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -36,12 +41,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -59,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import works.resolve.key.R
 import works.resolve.key.net.KeyDocs
 
@@ -211,48 +221,17 @@ private fun TranscriptRowView(
                 shape = MaterialTheme.shapes.large
             ) {
                 // User messages are literal text, including newlines and Markdown markers.
-                Text(
-                    text = row.text,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            }
-        }
-
-        is TranscriptRow.Assistant -> Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            row.blocks.forEachIndexed { index, block ->
-                when (block) {
-                    is AssistantBlock.Text -> TranscriptMarkdown(
-                        block.text,
-                        markdown,
-                        row.key,
-                        index
-                    )
-
-                    is AssistantBlock.Thinking ->
-                        TranscriptMarkdown(block.text, markdown, row.key, index, muted = true)
-
-                    is AssistantBlock.RunningCall -> ToolCallLine(
-                        name = block.name,
-                        detail = block.detail,
-                        status = if (block.status == "running") {
-                            stringResource(R.string.running)
-                        } else {
-                            block.status
-                        }
-                    )
-
-                    is AssistantBlock.Failure -> Text(
-                        text = block.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                CopyableMessage(row.text) {
+                    Text(
+                        text = row.text,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodyLarge
                     )
                 }
             }
         }
+
+        is TranscriptRow.Assistant -> AssistantMessage(row, markdown)
 
         is TranscriptRow.ToolResult -> ToolCallLine(
             name = row.name,
@@ -289,6 +268,86 @@ private fun TranscriptRowView(
             )
         }
     }
+}
+
+@Composable
+private fun AssistantMessage(row: TranscriptRow.Assistant, markdown: TranscriptMarkdownParser) {
+    val copyText = remember(row.blocks) { row.copyText }
+    CopyableMessage(copyText, Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            row.blocks.forEachIndexed { index, block ->
+                when (block) {
+                    is AssistantBlock.Text -> TranscriptMarkdown(
+                        block.text,
+                        markdown,
+                        row.key,
+                        index
+                    )
+
+                    is AssistantBlock.Thinking ->
+                        TranscriptMarkdown(block.text, markdown, row.key, index, muted = true)
+
+                    is AssistantBlock.RunningCall -> ToolCallLine(
+                        name = block.name,
+                        detail = block.detail,
+                        status = if (block.status == "running") {
+                            stringResource(R.string.running)
+                        } else {
+                            block.status
+                        }
+                    )
+
+                    is AssistantBlock.Failure -> Text(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    AssistantBlock.Working -> TranscriptMarkdown("…", markdown, row.key, index)
+                }
+            }
+        }
+    }
+}
+
+private object CopyMessageMenuKey
+
+@Composable
+private fun CopyableMessage(
+    text: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val selection = rememberSelectionState()
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val label = stringResource(R.string.copy_message)
+    val latestText = rememberUpdatedState(text)
+    SelectionContainer(
+        state = selection,
+        // Add to the native selection menu rather than intercepting its long press.
+        modifier = if (text.isNotBlank()) {
+            modifier.appendTextContextMenuComponents {
+                item(key = CopyMessageMenuKey, label = label) {
+                    // A live reply can grow while the toolbar is open.
+                    val message = latestText.value
+                    if (message.isNotBlank()) {
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, message)))
+                        }
+                    }
+                    selection.clear()
+                    close()
+                }
+            }
+        } else {
+            modifier
+        },
+        content = content
+    )
 }
 
 /** A call's name and argument, never its output. */

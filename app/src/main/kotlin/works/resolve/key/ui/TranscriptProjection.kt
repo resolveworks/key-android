@@ -26,7 +26,11 @@ sealed interface TranscriptRow {
         val blocks: List<AssistantBlock>,
         /** The answer still being written, drawn as the live tail. */
         val live: Boolean = false
-    ) : TranscriptRow
+    ) : TranscriptRow {
+        /** Copy the reply's Markdown source, not reasoning, tool lines, or UI status text. */
+        internal val copyText: String
+            get() = blocks.filterIsInstance<AssistantBlock.Text>().joinToString("\n") { it.text }
+    }
 
     /** One answered call: show its name, identifying argument, and whether it failed. */
     data class ToolResult(
@@ -58,6 +62,9 @@ sealed interface AssistantBlock {
 
     /** The message ended in something other than an answer. */
     data class Failure(val text: String) : AssistantBlock
+
+    /** The live row has no content yet. This isn't part of the reply. */
+    data object Working : AssistantBlock
 }
 
 /** Draw the settled history in ID order, then the live state from the current frame. */
@@ -119,7 +126,7 @@ private const val LIVE_KEY = "live"
 private fun entryRows(entry: EntryRecord, calls: Calls): List<TranscriptRow> = when (entry.kind) {
     "pi.user" -> entry.model.orEmpty()
         .filterIsInstance<WireMessage.User>()
-        .mapNotNull { contentText(it.content).trim().takeIf(String::isNotEmpty) }
+        .mapNotNull { contentText(it.content).takeIf(String::isNotBlank) }
         .mapIndexed { index, text -> TranscriptRow.User(key(entry.id, index), text) }
 
     "pi.assistant" -> entry.model.orEmpty()
@@ -195,7 +202,7 @@ private fun blocksOf(
             is WireContent.ImageBlock -> Unit
         }
     }
-    if (live && isEmpty()) add(AssistantBlock.Text("…"))
+    if (live && isEmpty()) add(AssistantBlock.Working)
     failure(stopReason, errorMessage)?.let { add(AssistantBlock.Failure(it)) }
 }
 

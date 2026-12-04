@@ -20,10 +20,11 @@ import works.resolve.key.net.WireMessage
 class TranscriptProjectionTest {
 
     @Test
-    fun `the human's words become one bubble`() {
-        val rows = projectTranscript(frame(listOf(user(1, "fix the login bug"))))
+    fun `the human's words become one bubble without changing the text`() {
+        val message = "    echo hello\n**keep Markdown literal**\n"
+        val rows = projectTranscript(frame(listOf(user(1, message))))
 
-        assertEquals(listOf(TranscriptRow.User("1:0", "fix the login bug")), rows)
+        assertEquals(listOf(TranscriptRow.User("1:0", message)), rows)
     }
 
     @Test
@@ -88,6 +89,28 @@ class TranscriptProjectionTest {
         val row = projectTranscript(frame(listOf(assistant(1, text(code))))).single()
 
         assertEquals(TranscriptRow.Assistant("1:0", listOf(AssistantBlock.Text(code))), row)
+    }
+
+    @Test
+    fun `whole reply copy keeps all Markdown text parts but excludes reasoning and status`() {
+        val first = "**First**"
+        val last = "    echo hello\n    echo world"
+        val row = projectTranscript(
+            frame(
+                listOf(
+                    assistant(
+                        1,
+                        thinking("not part of the reply"),
+                        text(first),
+                        call("call_1", "shell", "/project"),
+                        text(last),
+                        stopReason = "length"
+                    )
+                )
+            )
+        ).single() as TranscriptRow.Assistant
+
+        assertEquals("$first\n$last", row.copyText)
     }
 
     @Test
@@ -209,16 +232,17 @@ class TranscriptProjectionTest {
             live.blocks
         )
 
-        // A generation that has written nothing yet is drawn as working, not left off the screen.
-        assertEquals(
-            listOf(TranscriptRow.Assistant("live", listOf(AssistantBlock.Text("…")), live = true)),
-            projectTranscript(
-                frame(
-                    entries = emptyList(),
-                    docs = mapOf("pi.live" to liveDoc(text = "", thinking = null))
-                )
+        assertEquals("partial answer", live.copyText)
+
+        // A silent generation is drawn as working, but the placeholder isn't reply text.
+        val working = projectTranscript(
+            frame(
+                entries = emptyList(),
+                docs = mapOf("pi.live" to liveDoc(text = "", thinking = null))
             )
-        )
+        ).single() as TranscriptRow.Assistant
+        assertEquals(listOf(AssistantBlock.Working), working.blocks)
+        assertEquals("", working.copyText)
     }
 
     @Test

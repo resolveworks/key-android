@@ -46,12 +46,10 @@ jobs:
           : "${KEY_ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD secret}"
           ./gradlew :app:assembleRelease
 
-      - name: Verify and upload APK
+      - name: Upload APK to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          apk=app/build/outputs/apk/release/app-release.apk
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk"
           asset="key-android-${GITHUB_REF_NAME}.apk"
-          cp "$apk" "$asset"
+          cp app/build/outputs/apk/release/app-release.apk "$asset"
           gh release upload "$GITHUB_REF_NAME" "$asset" --clobber

@@ -10,6 +10,7 @@ import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import works.resolve.key.net.KeyClient
+import works.resolve.key.net.KeyDocs
 
 /**
  * The one MockWebServer host the wire tests run against: a real socket, a real [KeyClient], and
@@ -81,7 +82,8 @@ internal fun snapshot(
     before: Long? = null,
     contextTokens: Long = 12000,
     branch: String? = null,
-    cwd: String? = null
+    cwd: String? = null,
+    model: KeyDocs.AgentModel? = null
 ): Pair<String, String> = "snapshot" to buildJsonObject {
     put(
         "view",
@@ -91,7 +93,23 @@ internal fun snapshot(
             put(
                 "docs",
                 buildJsonObject {
-                    cwd?.let { put("pi.agent", buildJsonObject { put("cwd", it) }) }
+                    if (cwd != null || model != null) {
+                        put(
+                            "pi.agent",
+                            buildJsonObject {
+                                cwd?.let { put("cwd", it) }
+                                model?.let {
+                                    put(
+                                        "model",
+                                        buildJsonObject {
+                                            put("provider", it.provider)
+                                            put("modelId", it.modelId)
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
             )
             before?.let { put("before", it) }

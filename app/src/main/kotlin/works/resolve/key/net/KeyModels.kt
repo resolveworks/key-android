@@ -42,15 +42,40 @@ internal data class ModelCatalog(val selections: ModelSelections, val models: Li
         val details = models.firstOrNull { it.provider == model.provider && it.id == model.modelId }
         return NewConversationDefaults(model, details?.contextWindow, details?.thinkingLevel)
     }
+
+    /** The host already filters the shortlist to usable models, in its saved order. */
+    fun scopedModels(role: ConversationRole): List<KeyDocs.AgentModel> = when (role) {
+        ConversationRole.ROOT -> selections.root
+        ConversationRole.WORKER, ConversationRole.RESEARCHER -> selections.subagent
+    }?.scope.orEmpty()
 }
 
 @Serializable
-internal data class ModelSelections(val root: ModelSelection? = null)
+internal data class ModelSelections(
+    val root: ModelSelection? = null,
+    val subagent: ModelSelection? = null
+)
 
 @Serializable
 internal data class ModelSelection(
-    @SerialName("default") val defaultModel: KeyDocs.AgentModel? = null
+    @SerialName("default") val defaultModel: KeyDocs.AgentModel? = null,
+    val scope: List<KeyDocs.AgentModel> = emptyList()
 )
+
+@Serializable
+internal data class ConversationModels(val role: ConversationRole)
+
+@Serializable
+internal enum class ConversationRole {
+    @SerialName("root")
+    ROOT,
+
+    @SerialName("worker")
+    WORKER,
+
+    @SerialName("researcher")
+    RESEARCHER
+}
 
 @Serializable
 internal data class CatalogModel(

@@ -51,13 +51,28 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
     }
 
     /** Read the model the host will use for a new conversation without creating one. */
-    internal suspend fun newConversationDefaults(): NewConversationDefaults? {
-        val path = "/api/models"
+    internal suspend fun newConversationDefaults(): NewConversationDefaults? =
+        modelCatalog().mainDefaults()
+
+    /** Read the open conversation's role and its usable shortlist from the host. */
+    internal suspend fun scopedModels(conversationId: Long): List<KeyDocs.AgentModel> {
+        val role = get<ConversationModels>("/api/conversations/$conversationId/models").role
+        return modelCatalog().scopedModels(role)
+    }
+
+    /** Change only this conversation; the transcript stream publishes the new agent state. */
+    internal suspend fun switchModel(conversationId: Long, model: KeyDocs.AgentModel) {
+        post("/api/conversations/$conversationId/model", KeyJson.encodeToString(model))
+    }
+
+    private suspend fun modelCatalog(): ModelCatalog = get("/api/models")
+
+    private suspend inline fun <reified T> get(path: String): T {
         val body = execute(Request.Builder().url("$base$path").build())
         return try {
-            KeyJson.decodeFromString<ModelCatalog>(body).mainDefaults()
+            KeyJson.decodeFromString<T>(body)
         } catch (error: IllegalArgumentException) {
-            throw KeyClientException("GET $path: invalid model catalog", error)
+            throw KeyClientException("GET $path: invalid response", error)
         }
     }
 

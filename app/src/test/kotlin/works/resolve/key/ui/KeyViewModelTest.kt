@@ -353,6 +353,134 @@ class KeyViewModelTest {
     }
 
     @Test
+    fun `model selection uses the conversation shortlist and only the stream changes the footer`() {
+        val current = KeyDocs.AgentModel("faux", "flash")
+        val next = KeyDocs.AgentModel("faux", "chat")
+        val publishChange = AtomicBoolean()
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+
+                "/api/conversations/3" -> if (publishChange.get()) {
+                    transcriptSse(
+                        snapshot(model = current),
+                        "delta" to
+                            """{"ops":[["s",["docs","pi.agent","model"],{"provider":"faux","modelId":"chat"}]]}"""
+                    )
+                } else {
+                    transcriptSse(snapshot(model = current))
+                }
+
+                "/api/conversations/3/models" -> MockResponse().setBody(
+                    """{"role":"worker","model":{"provider":"faux","modelId":"flash"}}"""
+                )
+
+                "/api/models" -> modelCatalog()
+
+                "/api/conversations/3/model" -> MockResponse().setBody(
+                    """{"model":{"provider":"faux","modelId":"chat"},"thinkingLevel":"medium"}"""
+                )
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.transcript?.agent?.model == current }
+        viewModel.editDraft("draft stays")
+
+        viewModel.openModelPicker()
+        val picker = viewModel.await { it.transcript?.modelPicker?.choices != null }
+            .transcript!!.modelPicker!!
+        assertEquals(listOf(next, current), picker.choices)
+        viewModel.selectModel(KeyDocs.AgentModel("faux", "plain"))
+        assertEquals(picker, viewModel.uiState.value.transcript?.modelPicker)
+        viewModel.selectModel(next)
+
+        val switched = viewModel.await { it.transcript?.modelPicker == null }.transcript!!
+        assertEquals(current, switched.agent?.model)
+        val post = requests.single { it.method == "POST" }
+        assertEquals("/api/conversations/3/model", post.path)
+        assertEquals("""{"provider":"faux","modelId":"chat"}""", post.body.readUtf8())
+        publishChange.set(true)
+        val updated = viewModel.await { it.transcript?.agent?.model == next }
+        assertEquals("draft stays", updated.transcript?.draft)
+    }
+
+    @Test
+    fun `a rejected model switch leaves the picker open and does not retry the write`() {
+        val current = KeyDocs.AgentModel("faux", "flash")
+        val next = KeyDocs.AgentModel("faux", "plain")
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+
+                "/api/conversations/3" -> transcriptSse(snapshot(model = current))
+
+                "/api/conversations/3/models" -> MockResponse().setBody("""{"role":"root"}""")
+
+                "/api/models" -> modelCatalog()
+
+                "/api/conversations/3/model" ->
+                    MockResponse().setResponseCode(500).setBody("model is not available")
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.transcript?.agent?.model == current }
+        viewModel.openModelPicker()
+        viewModel.await { it.transcript?.modelPicker?.choices != null }
+        viewModel.selectModel(next)
+
+        val open = viewModel.await { it.transcript?.modelPicker?.error != null }.transcript!!
+        assertTrue("model is not available" in open.modelPicker!!.error!!)
+        assertEquals(listOf(next), open.modelPicker.choices)
+        assertFalse(open.modelPicker.switching)
+        assertEquals(current, open.agent?.model)
+        viewModel.goBack()
+        assertNull(viewModel.uiState.value.transcript!!.modelPicker)
+        assertEquals(1, requests.count { it.method == "POST" })
+    }
+
+    @Test
+    fun `a shortlist read cannot reopen the picker after switching conversations`() {
+        val current = KeyDocs.AgentModel("faux", "flash")
+        val requested = CountDownLatch(1)
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3, 7))
+
+                "/api/conversations/3" -> transcriptSse(snapshot(model = current))
+
+                "/api/conversations/7" -> transcriptSse(
+                    snapshot(conversationId = 7, model = current)
+                )
+
+                "/api/conversations/3/models" -> MockResponse().setBody("""{"role":"root"}""")
+
+                "/api/models" -> {
+                    requested.countDown()
+                    modelCatalog().setBodyDelay(500, TimeUnit.MILLISECONDS)
+                }
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.transcript?.agent?.model == current }
+        viewModel.openModelPicker()
+        assertTrue(requested.await(5, TimeUnit.SECONDS))
+
+        viewModel.open(7)
+        viewModel.await { it.transcript?.frame?.view?.conversation?.id == 7L }
+        runBlocking { delay(600) }
+        assertNull(viewModel.uiState.value.transcript!!.modelPicker)
+    }
+
+    @Test
     fun `browsing filters just host folders and only Send creates a conversation`() {
         reply = { path ->
             when (path) {
@@ -720,6 +848,24 @@ class KeyViewModelTest {
         assertEquals("new draft", finished.transcript?.draft)
         assertEquals(1, requests.count { it.path == "/api/conversations/7/messages" })
     }
+
+    private fun modelCatalog(): MockResponse = MockResponse().setBody(
+        """{
+            "selections": {
+                "root": {"scope": [{"provider":"faux","modelId":"plain"}]},
+                "subagent": {"scope": [
+                    {"provider":"faux","modelId":"chat"},
+                    {"provider":"faux","modelId":"flash"}
+                ]}
+            },
+            "models": [
+                {"provider":"faux","id":"flash","contextWindow":100000},
+                {"provider":"faux","id":"chat","contextWindow":100000},
+                {"provider":"faux","id":"plain","contextWindow":100000}
+            ]
+        }
+        """.trimIndent()
+    )
 
     private fun transcriptWithQueue(): MockResponse = transcriptSse(
         snapshot(),

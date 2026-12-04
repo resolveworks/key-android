@@ -15,6 +15,8 @@
 
     <!-- One transcript -->
     <string name="new_conversation_here">New conversation here</string>
+    <string name="change_model">Change model</string>
+    <string name="empty_model_shortlist">No models in this chat’s shortlist.</string>
     <string name="connecting_transcript">Connecting…</string>
     <string name="empty_transcript">No messages yet</string>
     <string name="load_older">Load older entries</string>

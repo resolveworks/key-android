@@ -52,7 +52,17 @@ data class TranscriptState(
     val loadingHistory: Boolean = false,
     val draft: String = "",
     /** Only one send or dequeue for this draft can be in flight. */
-    val transferringDraft: Boolean = false
+    val transferringDraft: Boolean = false,
+    val modelPicker: ModelPickerState? = null
+) {
+    internal val agent: KeyDocs.AgentDoc? get() = frame?.view?.let(KeyDocs::agent)
+}
+
+/** The active chat's model picker. No choices yet means the initial read is pending or failed. */
+data class ModelPickerState(
+    val choices: List<KeyDocs.AgentModel>? = null,
+    val switching: Boolean = false,
+    val error: String? = null
 )
 
 /** One local draft and the status of sending its first message. */
@@ -84,6 +94,7 @@ class KeyViewModel(
     private var summariesJob: Job? = null
     private var transcriptJob: Job? = null
     private var historyJob: Job? = null
+    private var modelPickerJob: Job? = null
     private var transcriptOwner: Any? = null
     private var directoryJob: Job? = null
     private var newConversationDefaultsJob: Job? = null
@@ -190,6 +201,7 @@ class KeyViewModel(
         when {
             state.directoryPicker != null -> backFromDirectoryPicker()
             state.fresh != null -> closeFresh()
+            state.transcript?.modelPicker != null -> dismissModelPicker()
             state.transcript != null -> close()
         }
     }
@@ -204,6 +216,7 @@ class KeyViewModel(
         transcriptOwner = null
         transcriptJob?.cancel()
         historyJob?.cancel()
+        modelPickerJob?.cancel()
     }
 
     /** Reopen the streams without discarding the transcript already read or the draft. */
@@ -315,6 +328,58 @@ class KeyViewModel(
         }
     }
 
+    /** Read the shortlist afresh each time the model label is tapped. */
+    fun openModelPicker() {
+        val watching = client ?: return
+        val owner = transcriptOwner ?: return
+        val open = _uiState.value.transcript ?: return
+        if (open.agent?.model == null || open.modelPicker != null) return
+        updateTranscript(owner) { it.copy(modelPicker = ModelPickerState()) }
+        modelPickerJob = viewModelScope.launch {
+            val picker = try {
+                ModelPickerState(choices = watching.scopedModels(open.conversationId))
+            } catch (error: KeyClientException) {
+                ModelPickerState(error = error.message.orEmpty())
+            }
+            ensureActive()
+            updateTranscript(owner) { it.copy(modelPicker = picker) }
+        }
+    }
+
+    fun dismissModelPicker() {
+        val owner = transcriptOwner ?: return
+        val picker = _uiState.value.transcript?.modelPicker ?: return
+        if (picker.switching) return
+        modelPickerJob?.cancel()
+        updateTranscript(owner) { it.copy(modelPicker = null) }
+    }
+
+    fun selectModel(model: KeyDocs.AgentModel) {
+        val watching = client ?: return
+        val owner = transcriptOwner ?: return
+        val open = _uiState.value.transcript ?: return
+        val picker = open.modelPicker ?: return
+        if (picker.switching || picker.choices?.contains(model) != true) return
+        if (model == open.agent?.model) {
+            dismissModelPicker()
+            return
+        }
+        updateTranscript(owner) {
+            it.copy(modelPicker = picker.copy(switching = true, error = null))
+        }
+        modelPickerJob = viewModelScope.launch {
+            val failure = try {
+                watching.switchModel(open.conversationId, model)
+                null
+            } catch (error: KeyClientException) {
+                picker.copy(error = error.message.orEmpty())
+            }
+            ensureActive()
+            // Keep the frame untouched: only the transcript stream sets the displayed model.
+            updateTranscript(owner) { it.copy(modelPicker = failure) }
+        }
+    }
+
     /** Interrupt the open conversation's run, and nothing else about it. */
     fun abort() {
         val watching = client ?: return
@@ -346,7 +411,7 @@ class KeyViewModel(
         val state = _uiState.value
         val transcript = state.transcript ?: return
         if (state.directoryPicker != null) return
-        val cwd = transcript.frame?.view?.let(KeyDocs::agent)?.cwd
+        val cwd = transcript.agent?.cwd
         if (cwd.isNullOrBlank()) return
         val key = draftKey(Destination.Folder(cwd)) ?: return
         resetComposerNavigation()

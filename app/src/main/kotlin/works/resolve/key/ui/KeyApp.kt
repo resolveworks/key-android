@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import works.resolve.key.R
 
-/** The app's screens share one surface; only host settings opens a dialog. */
+/** The app's screens and their dialogs share one surface. */
 @Composable
 fun KeyApp(viewModel: KeyViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -35,8 +35,8 @@ fun KeyApp(viewModel: KeyViewModel) {
     val listState = key(state.hostUrl) { rememberLazyListState() }
 
     BackHandler(
-        enabled =
-            state.hostSettings == null && (picker != null || fresh != null || transcript != null),
+        enabled = state.hostSettings == null && transcript?.modelPicker == null &&
+            (picker != null || fresh != null || transcript != null),
         onBack = viewModel::goBack
     )
 
@@ -86,7 +86,17 @@ fun KeyApp(viewModel: KeyViewModel) {
                     viewModel::changeFreshDirectory
                 } else {
                     null
-                }
+                },
+                onPickModel = viewModel::openModelPicker
+            )
+        }
+
+        transcript?.modelPicker?.let { modelPicker ->
+            ModelPickerDialog(
+                state = modelPicker,
+                current = transcript.agent?.model,
+                onSelect = viewModel::selectModel,
+                onDismiss = viewModel::dismissModelPicker
             )
         }
 

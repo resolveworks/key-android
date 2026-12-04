@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,7 +77,8 @@ internal fun TranscriptScreen(
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
     onNewConversationHere: () -> Unit,
-    onChangeDirectory: (() -> Unit)?
+    onChangeDirectory: (() -> Unit)?,
+    onPickModel: () -> Unit
 ) {
     val frame = transcript?.frame
     val queued = remember(frame) { frame?.view?.let(KeyDocs::queuedMessages).orEmpty() }
@@ -86,7 +90,7 @@ internal fun TranscriptScreen(
             emptyList()
         }
     }
-    val agent = frame?.view?.let(KeyDocs::agent) ?: fresh?.let {
+    val agent = transcript?.agent ?: fresh?.let {
         KeyDocs.AgentDoc(
             cwd = it.cwd,
             model = it.defaults?.model,
@@ -125,7 +129,8 @@ internal fun TranscriptScreen(
                 fresh != null -> onChangeDirectory
                 !agent?.cwd.isNullOrBlank() -> onNewConversationHere
                 else -> null
-            }
+            },
+            onModelClick = onPickModel.takeIf { transcript != null && agent?.model != null }
         )
         Composer(
             draft = transcript?.draft ?: fresh?.draft.orEmpty(),
@@ -333,7 +338,8 @@ private fun TranscriptFooter(
     contextTokens: Long,
     streaming: Boolean,
     @StringRes pathClickLabel: Int,
-    onPathClick: (() -> Unit)?
+    onPathClick: (() -> Unit)?,
+    onModelClick: (() -> Unit)?
 ) {
     val place = buildString {
         append(agent?.cwd ?: "—")
@@ -376,14 +382,40 @@ private fun TranscriptFooter(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "$model$thinking",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                val modelModifier = if (onModelClick != null) {
+                    Modifier.defaultMinSize(minHeight = 32.dp).clickable(
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.change_model),
+                        onClick = onModelClick
+                    )
+                } else {
+                    Modifier
+                }
+                val modelColor = if (onModelClick != null) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Row(modelModifier, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "$model$thinking",
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = modelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (onModelClick != null) {
+                        Icon(
+                            Icons.Default.ArrowDropDown,
+                            contentDescription = null,
+                            tint = modelColor
+                        )
+                    }
+                }
+            }
         }
     }
 }

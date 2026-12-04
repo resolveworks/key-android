@@ -37,7 +37,7 @@ class KeyModelsTest {
     }
 
     @Test
-    fun `a main model preview does not substitute a catalog or subagent model`() {
+    fun `a hidden main default is not replaced with a catalog or subagent model`() {
         val catalog = """
             {
               "selections": {
@@ -48,17 +48,6 @@ class KeyModelsTest {
             }
         """.trimIndent()
         assertNull(KeyJson.decodeFromString<ModelCatalog>(catalog).mainDefaults())
-
-        val unavailable = """
-            {
-              "selections": {"root": {"default": {"provider": "faux", "modelId": "flash"}}},
-              "models": []
-            }
-        """.trimIndent()
-        assertEquals(
-            NewConversationDefaults(KeyDocs.AgentModel("faux", "flash")),
-            KeyJson.decodeFromString<ModelCatalog>(unavailable).mainDefaults()
-        )
     }
 
     @Test

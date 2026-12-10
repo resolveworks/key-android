@@ -438,23 +438,27 @@ private fun TranscriptFooter(
                 overflow = TextOverflow.Ellipsis
             )
             if (ringCount != null) {
-                if (onAcknowledge != null) {
-                    TextButton(onClick = onAcknowledge) {
-                        Text(
-                            text = stringResource(
-                                R.string.acknowledge_result_and_ring_count,
-                                ringCount
-                            ),
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
+                val label = if (onAcknowledge != null) {
+                    R.string.acknowledge_and_ring_count
                 } else {
-                    Text(
-                        text = stringResource(R.string.ring_count, ringCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    R.string.ring_count
                 }
+                Text(
+                    text = stringResource(label, ringCount),
+                    modifier = if (onAcknowledge != null) {
+                        Modifier.clickable(role = Role.Button, onClick = onAcknowledge)
+                    } else {
+                        Modifier
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (onAcknowledge != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

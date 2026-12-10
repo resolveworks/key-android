@@ -131,6 +131,108 @@ class KeyViewModelTest {
     }
 
     @Test
+    fun `cycling wraps in host list order and skips chats whose attention has cleared`() {
+        fun respondWith(vararg attention: Long) {
+            reply = { path ->
+                when (path) {
+                    "/api/conversations" -> sse(
+                        summaries(7, 9, 3, 5, attention = attention.toSet())
+                    )
+
+                    else -> path.substringAfterLast('/').toLongOrNull()?.let { id ->
+                        transcriptSse(snapshot(conversationId = id))
+                    } ?: missing()
+                }
+            }
+        }
+        respondWith(7, 3, 5)
+        val viewModel = connectedViewModel()
+        viewModel.await { it.attentionCount == 3 }
+
+        fun step(forward: Boolean, id: Long) {
+            viewModel.cycleAttention(forward)
+            assertEquals(id, viewModel.uiState.value.transcript?.conversationId)
+        }
+        step(forward = false, id = 5)
+        step(forward = true, id = 7)
+        step(forward = true, id = 3)
+        step(forward = false, id = 7)
+        step(forward = false, id = 5)
+
+        respondWith(7, 3)
+        viewModel.await { it.attentionCount == 2 }
+        // The current chat is outside the ring once its flag clears.
+        step(forward = true, id = 7)
+        viewModel.open(9)
+        step(forward = false, id = 3)
+    }
+
+    @Test
+    fun `cycling includes one new chat draft and restores drafts without sending`() {
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(7, 3, attention = setOf(7L, 3L)))
+                "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
+                "/api/conversations/3" -> transcriptSse(snapshot())
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.await { it.attentionCount == 2 }
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        viewModel.editFreshDraft("start here")
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/other")
+        viewModel.editFreshDraft("a newer draft in another folder")
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key") // Reopening makes this the current composer.
+
+        viewModel.cycleAttention(forward = true)
+        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
+        viewModel.editDraft("reply here")
+        viewModel.cycleAttention(forward = false)
+        assertEquals("~/Projects/key", viewModel.uiState.value.fresh?.cwd)
+        assertEquals("start here", viewModel.uiState.value.fresh?.draft)
+        viewModel.cycleAttention(forward = false)
+        assertEquals(3L, viewModel.uiState.value.transcript?.conversationId)
+        viewModel.cycleAttention(forward = true)
+        assertEquals("start here", viewModel.uiState.value.fresh?.draft)
+        viewModel.cycleAttention(forward = true)
+        assertEquals("reply here", viewModel.uiState.value.transcript?.draft)
+        assertTrue(requests.none { it.method == "POST" && it.path != "/api/complete" })
+    }
+
+    @Test
+    fun `cycle leaves blank drafts and pickers alone and can reach a lone drafted composer`() {
+        reply = { path -> if (path == "/api/conversations") sse(summaries(7)) else missing() }
+        val viewModel = connectedViewModel()
+        viewModel.await { it.summaries != null }
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        viewModel.editFreshDraft("  ")
+        viewModel.open(7)
+        viewModel.cycleAttention(forward = true)
+        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
+
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        viewModel.editFreshDraft("a real draft")
+        viewModel.open(7)
+        viewModel.openSettings()
+        viewModel.cycleAttention(forward = true)
+        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
+        viewModel.dismissSettings()
+        viewModel.newConversation()
+        viewModel.cycleAttention(forward = true)
+        assertTrue(viewModel.uiState.value.directoryPicker != null)
+        viewModel.goBack()
+        viewModel.cycleAttention(forward = false)
+        assertEquals("a real draft", viewModel.uiState.value.fresh?.draft)
+        assertNull(viewModel.uiState.value.transcript)
+    }
+
+    @Test
     fun `a host is asked for until one is saved`() {
         val viewModel = newViewModel()
 

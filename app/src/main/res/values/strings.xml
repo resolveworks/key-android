@@ -8,17 +8,14 @@
     <string name="connecting">Connecting to %1$s…</string>
     <string name="host_missing">No host configured</string>
     <string name="no_conversations">No conversations yet</string>
-    <string name="conversation_attention">Needs attention</string>
+    <string name="conversation_attention">Result awaiting acknowledgment</string>
     <string name="conversation_streaming">Streaming</string>
     <string name="retry">Retry</string>
     <string name="dismiss">Dismiss</string>
 
     <!-- One transcript -->
-    <string name="attention_count">! %1$d</string>
-    <plurals name="chats_needing_attention">
-        <item quantity="one">%1$d chat needs attention</item>
-        <item quantity="other">%1$d chats need attention</item>
-    </plurals>
+    <string name="acknowledge_result_and_ring_count">Acknowledge result · %1$d in ring</string>
+    <string name="ring_count">%1$d in ring</string>
     <string name="new_conversation_here">New conversation here</string>
     <string name="model_and_thinking">Model &amp; thinking</string>
     <string name="model_section">Model</string>

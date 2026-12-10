@@ -121,31 +121,111 @@ class KeyViewModelTest {
     }
 
     @Test
-    fun `attention count follows the host's newest summaries`() {
-        reply = { path ->
-            if (path == "/api/conversations") {
-                sse(summaries(3, 5, 7, attention = setOf(3L, 7L)))
-            } else {
-                missing()
+    fun `only an explicit acknowledgment posts and summaries decide the open chat's ring status`() {
+        val requested = CountDownLatch(1)
+        fun respondWith(frame: String) {
+            reply = { path ->
+                when (path) {
+                    "/api/conversations" -> sse(frame)
+
+                    "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
+
+                    "/api/conversations/3" -> transcriptSse(snapshot())
+
+                    "/api/conversations/3/ack" -> {
+                        requested.countDown()
+                        MockResponse().setResponseCode(202)
+                    }
+
+                    else -> missing()
+                }
             }
         }
+        respondWith(
+            summaries(
+                7,
+                3,
+                streaming = setOf(7L, 3L),
+                attention = setOf(3L),
+                inRing = setOf(7L, 3L)
+            )
+        )
         val viewModel = connectedViewModel()
-        val flagged = viewModel.await { it.summaries != null }
-        assertEquals(2, flagged.attentionCount)
+        viewModel.await { it.ringCount == 2 }
+        viewModel.cycleAttention(forward = true)
+        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
+        assertNull(viewModel.uiState.value.acknowledgeableConversationId)
+        viewModel.acknowledge(7)
+        viewModel.cycleAttention(forward = true)
+        viewModel.await { it.transcript?.frame != null && it.acknowledgeableConversationId == 3L }
+        viewModel.editDraft("keep this draft")
+        assertTrue(requests.none { it.method == "POST" })
 
-        // The mock stream ends after its frame. On reconnect the host has cleared both flags.
-        reply = { path -> if (path == "/api/conversations") sse(summaries(3, 5, 7)) else missing() }
-        val cleared = viewModel.await { state -> state.summaries?.none { it.attention } == true }
-        assertEquals(0, cleared.attentionCount)
+        viewModel.acknowledge(3)
+        assertTrue(requested.await(5, TimeUnit.SECONDS))
+        val ack = requests.single { it.method == "POST" }
+        assertEquals("/api/conversations/3/ack", ack.path)
+        assertEquals(0L, ack.bodySize)
+
+        // The host can clear the older result without removing a running chat from the ring.
+        respondWith(summaries(7, 3, streaming = setOf(7L, 3L), inRing = setOf(7L, 3L)))
+        val running = viewModel.await { it.acknowledgeableConversationId == null }
+        assertEquals(2, running.ringCount)
+        assertTrue(running.streaming(3))
+        assertEquals(3L, running.transcript?.conversationId)
+        assertEquals("keep this draft", running.transcript?.draft)
+
+        respondWith(summaries(7, 3, streaming = setOf(7L), inRing = setOf(7L)))
+        val settled = viewModel.await { it.ringCount == 1 }
+        assertEquals(3L, settled.transcript?.conversationId)
+        assertEquals("keep this draft", settled.transcript?.draft)
+        assertEquals(1, requests.count { it.method == "POST" })
     }
 
     @Test
-    fun `cycling wraps in host list order and skips chats whose attention has cleared`() {
-        fun respondWith(vararg attention: Long) {
+    fun `a refused acknowledgment leaves the action available and is not replayed`() {
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3, attention = setOf(3L), inRing = setOf(3L)))
+
+                "/api/conversations/3" -> transcriptSse(snapshot())
+
+                "/api/conversations/3/ack" -> MockResponse().setResponseCode(
+                    500
+                ).setBody("not saved")
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        viewModel.await { it.acknowledgeableConversationId == 3L }
+        viewModel.acknowledge(3)
+
+        val failed = viewModel.await { it.banner != null }
+        assertTrue(failed.banner!!.message.contains("not saved"))
+        assertFalse(failed.banner.retryable)
+        assertEquals(3L, failed.acknowledgeableConversationId)
+        assertEquals(1, failed.ringCount)
+        assertEquals(1, requests.count { it.method == "POST" })
+    }
+
+    @Test
+    fun `cycling wraps in host list order using only inRing`() {
+        fun respondWith(vararg inRing: Long) {
             reply = { path ->
                 when (path) {
+                    // Deliberately vary the flags independently to pin which one controls the ring.
                     "/api/conversations" -> sse(
-                        summaries(7, 9, 3, 5, attention = attention.toSet())
+                        summaries(
+                            7,
+                            9,
+                            3,
+                            5,
+                            streaming = setOf(7L, 9L),
+                            attention = setOf(9L),
+                            inRing = inRing.toSet()
+                        )
                     )
 
                     else -> path.substringAfterLast('/').toLongOrNull()?.let { id ->
@@ -156,7 +236,7 @@ class KeyViewModelTest {
         }
         respondWith(7, 3, 5)
         val viewModel = connectedViewModel()
-        viewModel.await { it.attentionCount == 3 }
+        viewModel.await { it.ringCount == 3 }
 
         fun step(forward: Boolean, id: Long) {
             viewModel.cycleAttention(forward)
@@ -169,8 +249,9 @@ class KeyViewModelTest {
         step(forward = false, id = 5)
 
         respondWith(7, 3)
-        viewModel.await { it.attentionCount == 2 }
-        // The current chat is outside the ring once its flag clears.
+        val updated = viewModel.await { it.ringCount == 2 }
+        assertEquals(5L, updated.transcript?.conversationId)
+        // From outside the ring, the next key still enters at the corresponding end.
         step(forward = true, id = 7)
         viewModel.open(9)
         step(forward = false, id = 3)
@@ -180,14 +261,14 @@ class KeyViewModelTest {
     fun `cycling includes one new chat draft and restores drafts without sending`() {
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(7, 3, attention = setOf(7L, 3L)))
+                "/api/conversations" -> sse(summaries(7, 3, inRing = setOf(7L, 3L)))
                 "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
                 "/api/conversations/3" -> transcriptSse(snapshot())
                 else -> missing()
             }
         }
         val viewModel = connectedViewModel()
-        viewModel.await { it.attentionCount == 2 }
+        viewModel.await { it.ringCount == 2 }
         viewModel.newConversation()
         viewModel.chooseDirectory("~/Projects/key")
         viewModel.editFreshDraft("start here")

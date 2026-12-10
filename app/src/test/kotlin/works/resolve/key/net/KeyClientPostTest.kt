@@ -89,6 +89,19 @@ class KeyClientPostTest : WireTestHost() {
     }
 
     @Test
+    fun `acknowledge posts to the conversation with no body`() {
+        server.enqueue(MockResponse().setResponseCode(202))
+
+        runBlocking { client.acknowledge(7) }
+
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/api/conversations/7/ack", request.path)
+        assertEquals(0L, request.bodySize)
+        assertEquals(null, request.getHeader("Content-Type"))
+    }
+
+    @Test
     fun `abort posts to the conversation with no body`() {
         server.enqueue(MockResponse().setResponseCode(202))
         server.enqueue(MockResponse().setResponseCode(202))

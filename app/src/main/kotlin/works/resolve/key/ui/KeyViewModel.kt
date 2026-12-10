@@ -39,8 +39,14 @@ data class KeyUiState(
     val banner: Banner? = null
 ) {
 
-    /** Chats the current host marks as needing attention. */
-    val attentionCount: Int get() = summaries?.count { it.attention } ?: 0
+    /** Conversations the host includes in the ring, without Android's local draft slot. */
+    internal val ringCount: Int? get() = summaries?.count { it.inRing }
+
+    /** The open conversation, only if the host says it has a result to acknowledge. */
+    internal val acknowledgeableConversationId: Long?
+        get() = transcript?.conversationId?.takeIf { id ->
+            summaries?.any { it.id == id && it.attention } == true
+        }
 
     internal val agent: KeyDocs.AgentDoc? get() = fresh?.agent ?: transcript?.agent
 
@@ -233,7 +239,7 @@ class KeyViewModel(
         startTranscript()
     }
 
-    /** Like the terminal's attention ring: a drafted composer, then flagged chats in list order. */
+    /** A drafted composer, then the host's ring members in list order. */
     internal fun cycleAttention(forward: Boolean) {
         val state = _uiState.value
         if (!state.canCycleAttention) return
@@ -249,13 +255,14 @@ class KeyViewModel(
         val composer = drafts.entries.lastOrNull { (key, draft) ->
             key.host == host && key.destination is Destination.Folder && draft.text.isNotBlank()
         }?.key?.destination
-        val attention = state.summaries.orEmpty().filter { it.attention }
+        val conversations = state.summaries.orEmpty().filter { it.inRing }
             .map { Destination.Conversation(it.id) }
-        val ring = listOfNotNull(composer) + attention
+        val ring = listOfNotNull(composer) + conversations
         if (ring.isEmpty()) return
         val at = ring.indexOf(current)
         val next = if (at == -1) {
-            (if (forward) attention.firstOrNull() else attention.lastOrNull()) ?: composer ?: return
+            (if (forward) conversations.firstOrNull() else conversations.lastOrNull())
+                ?: composer ?: return
         } else {
             val step = if (forward) 1 else -1
             ring[(at + step + ring.size) % ring.size]
@@ -501,6 +508,20 @@ class KeyViewModel(
                 } else {
                     it
                 }
+            }
+        }
+    }
+
+    /** Acknowledge the open conversation, letting summaries reflect any change. */
+    internal fun acknowledge(conversationId: Long) {
+        val watching = client ?: return
+        val owner = transcriptOwner ?: return
+        if (_uiState.value.acknowledgeableConversationId != conversationId) return
+        viewModelScope.launch {
+            try {
+                watching.acknowledge(conversationId)
+            } catch (error: KeyClientException) {
+                if (transcriptOwner === owner) fail(error)
             }
         }
     }

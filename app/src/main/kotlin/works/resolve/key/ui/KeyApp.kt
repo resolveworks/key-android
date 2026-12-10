@@ -63,7 +63,10 @@ fun KeyApp(viewModel: KeyViewModel) {
                 fresh = fresh,
                 agent = state.agent,
                 streaming = transcript?.let { state.streaming(it.conversationId) } == true,
-                attentionCount = state.attentionCount,
+                ringCount = state.ringCount,
+                onAcknowledge = state.acknowledgeableConversationId?.let { id ->
+                    { viewModel.acknowledge(id) }
+                },
                 banner = state.banner,
                 onLoadHistory = viewModel::loadHistory,
                 onDraftChange = if (fresh !=

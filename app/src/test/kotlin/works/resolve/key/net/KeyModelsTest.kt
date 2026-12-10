@@ -22,15 +22,24 @@ class KeyModelsTest {
     fun `a summaries frame decodes into the snapshot list`() {
         val frame = """
             [{"id": 7, "title": "fix the login bug", "role": "root", "cwd": "/home/johan/Projects/key",
-              "depth": 0, "streaming": true, "attention": true},
-             {"id": 9, "title": "run the tests", "role": "worker", "depth": 1, "streaming": false, "attention": false}]
+              "depth": 0, "streaming": true, "attention": false, "inRing": true, "extra": 42},
+             {"id": 9, "title": "run the tests", "role": "worker", "depth": 1,
+              "streaming": false, "attention": false, "inRing": false}]
         """.trimIndent()
 
         assertEquals(
             listOf(
-                Summary(7, "fix the login bug", "root", "/home/johan/Projects/key", 0, true, true),
-                // A conversation nobody configured yet has no directory, and needs no attention.
-                Summary(9, "run the tests", "worker", null, 1, false, false)
+                Summary(
+                    7,
+                    "fix the login bug",
+                    "root",
+                    "/home/johan/Projects/key",
+                    0,
+                    true,
+                    false,
+                    true
+                ),
+                Summary(9, "run the tests", "worker", null, 1, false, false, false)
             ),
             KeyJson.decodeFromString<List<Summary>>(frame)
         )

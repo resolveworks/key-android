@@ -114,8 +114,10 @@ data class Summary(
     val depth: Int,
     /** This conversation's own run is in flight. */
     val streaming: Boolean,
-    /** The cascade stopped here, the next move is the human's, and no one has looked since. */
-    val attention: Boolean
+    /** A result is awaiting explicit acknowledgment. */
+    val attention: Boolean,
+    /** The host includes this conversation in ring navigation, in summaries list order. */
+    val inRing: Boolean
 )
 
 /** What a view cannot say: the branch, and the context window it spends. */

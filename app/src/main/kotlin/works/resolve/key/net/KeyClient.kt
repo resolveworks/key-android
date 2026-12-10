@@ -120,6 +120,11 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
         }
     }
 
+    /** Acknowledge results through this point without starting a run. */
+    internal suspend fun acknowledge(conversationId: Long) {
+        post("/api/conversations/$conversationId/ack")
+    }
+
     /** Interrupt a conversation: abort its current run, and nothing else. */
     suspend fun abort(conversationId: Long) {
         post("/api/conversations/$conversationId/abort", "")
@@ -158,8 +163,9 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
      * One POST answered: the 2xx body text. A refusal carries the host's body in the exception; an
      * unreachable host carries the IO failure. Nothing retries — a failed POST is the caller's.
      */
-    private suspend fun post(path: String, body: String): String = execute(
-        Request.Builder().url("$base$path").post(body.toRequestBody(jsonMediaType)).build()
+    private suspend fun post(path: String, body: String? = null): String = execute(
+        Request.Builder().url("$base$path")
+            .post(body?.toRequestBody(jsonMediaType) ?: ByteArray(0).toRequestBody()).build()
     )
 
     private suspend fun execute(request: Request): String {

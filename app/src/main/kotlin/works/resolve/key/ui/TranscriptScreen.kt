@@ -53,7 +53,6 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -79,7 +78,8 @@ internal fun TranscriptScreen(
     fresh: FreshComposerState?,
     agent: KeyDocs.AgentDoc?,
     streaming: Boolean,
-    attentionCount: Int,
+    ringCount: Int?,
+    onAcknowledge: (() -> Unit)?,
     banner: Banner?,
     onLoadHistory: (LongRange) -> Unit,
     onDraftChange: (String) -> Unit,
@@ -125,7 +125,8 @@ internal fun TranscriptScreen(
             contextWindow = frame?.stats?.contextWindow ?: fresh?.contextWindow ?: 0,
             contextTokens = frame?.contextTokens ?: 0,
             streaming = streaming,
-            attentionCount = attentionCount,
+            ringCount = ringCount,
+            onAcknowledge = onAcknowledge,
             pathClickLabel = if (fresh != null) {
                 R.string.change_directory
             } else {
@@ -392,7 +393,8 @@ private fun TranscriptFooter(
     contextWindow: Long,
     contextTokens: Long,
     streaming: Boolean,
-    attentionCount: Int,
+    ringCount: Int?,
+    onAcknowledge: (() -> Unit)?,
     @StringRes pathClickLabel: Int,
     onPathClick: (() -> Unit)?,
     onAgentClick: (() -> Unit)?
@@ -435,19 +437,24 @@ private fun TranscriptFooter(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (attentionCount > 0) {
-                val description = pluralStringResource(
-                    R.plurals.chats_needing_attention,
-                    attentionCount,
-                    attentionCount
-                )
-                Text(
-                    text = stringResource(R.string.attention_count, attentionCount),
-                    modifier = Modifier.clearAndSetSemantics { contentDescription = description },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colorResource(R.color.conversation_attention),
-                    maxLines = 1
-                )
+            if (ringCount != null) {
+                if (onAcknowledge != null) {
+                    TextButton(onClick = onAcknowledge) {
+                        Text(
+                            text = stringResource(
+                                R.string.acknowledge_result_and_ring_count,
+                                ringCount
+                            ),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                } else {
+                    Text(
+                        text = stringResource(R.string.ring_count, ringCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

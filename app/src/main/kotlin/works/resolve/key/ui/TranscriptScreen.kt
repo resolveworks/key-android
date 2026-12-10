@@ -388,10 +388,9 @@ private fun ToolCallLine(
     }
     val action = if (targetConversationId != null) {
         Modifier.clickable(
-            role = Role.Button,
             onClickLabel = stringResource(R.string.open_tool_conversation, targetConversationId),
             onClick = { onOpenToolConversation(targetConversationId) }
-        ).heightIn(min = 48.dp)
+        )
     } else {
         Modifier
     }

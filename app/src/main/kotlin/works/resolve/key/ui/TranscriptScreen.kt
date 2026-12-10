@@ -86,7 +86,6 @@ internal fun TranscriptScreen(
     onOpenToolConversation: (Long) -> Unit,
     onLoadHistory: (LongRange) -> Unit,
     onDraftChange: (String) -> Unit,
-    dictation: @Composable () -> Unit,
     onSend: () -> Unit,
     onDequeue: () -> Unit,
     onAbort: () -> Unit,
@@ -149,7 +148,6 @@ internal fun TranscriptScreen(
             queued = queued,
             streaming = streaming,
             onDraftChange = onDraftChange,
-            dictation = dictation,
             onSend = onSend,
             onDequeue = onDequeue,
             onAbort = onAbort,
@@ -551,7 +549,6 @@ private fun Composer(
     queued: List<String>,
     streaming: Boolean,
     onDraftChange: (String) -> Unit,
-    dictation: @Composable () -> Unit,
     onSend: () -> Unit,
     onDequeue: () -> Unit,
     onAbort: () -> Unit,
@@ -625,7 +622,6 @@ private fun Composer(
                         )
                     }
                 }
-                dictation()
                 IconButton(onClick = onSend, enabled = draft.isNotBlank() && !transferringDraft) {
                     Icon(
                         Icons.AutoMirrored.Filled.Send,

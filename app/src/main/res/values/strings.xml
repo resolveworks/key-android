@@ -36,14 +36,6 @@
     <string name="queued_message_without_text">Message without text</string>
     <string name="edit_queued_messages">Edit queued messages</string>
     <string name="send">Send</string>
-    <string name="dictate">Dictate</string>
-    <string name="dictate_with">Dictate with %1$s</string>
-    <string name="stop_dictation">Stop dictation</string>
-    <string name="cancel_dictation">Cancel dictation</string>
-    <string name="dictation_unavailable">No speech recognition service is available.</string>
-    <string name="dictation_permission">Allow microphone access to use dictation.</string>
-    <string name="dictation_no_speech">No speech was recognized.</string>
-    <string name="dictation_failed">%1$s couldn’t recognize speech. Check the provider or try again.</string>
     <string name="stop">Stop</string>
     <string name="acknowledge">Acknowledge</string>
 

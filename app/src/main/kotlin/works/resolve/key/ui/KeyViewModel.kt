@@ -61,10 +61,6 @@ data class KeyUiState(
         get() = hostUrl != null && directoryPicker == null && hostSettings == null &&
             agentPicker == null
 
-    internal val canDictate: Boolean
-        get() = directoryPicker == null && hostSettings == null && agentPicker == null &&
-            (fresh?.sending == false || transcript?.transferringDraft == false)
-
     /** Whether this conversation's own run is in flight, as the host's summaries say. */
     fun streaming(conversationId: Long): Boolean =
         summaries?.any { it.id == conversationId && it.streaming } == true
@@ -555,23 +551,6 @@ class KeyViewModel(
         val key = draftKey(Destination.Conversation(open.conversationId)) ?: return
         saveDraft(key, draft)
         _uiState.update { it.copy(transcript = it.transcript?.copy(draft = draft)) }
-    }
-
-    /** Append a final result to the latest draft, but never to a different composer. */
-    internal fun appendDictation(origin: KeyUiState, result: String) {
-        val state = _uiState.value
-        if (!state.canDictate || state.hostUrl != origin.hostUrl ||
-            state.transcript?.conversationId != origin.transcript?.conversationId ||
-            state.fresh?.cwd != origin.fresh?.cwd
-        ) {
-            return
-        }
-        val text = result.trim()
-        if (text.isEmpty()) return
-        val draft = state.fresh?.draft ?: state.transcript?.draft.orEmpty()
-        val separator = if (draft.isNotEmpty() && !draft.last().isWhitespace()) " " else ""
-        val updated = draft + separator + text
-        if (state.fresh != null) editFreshDraft(updated) else editDraft(updated)
     }
 
     fun newConversation() {

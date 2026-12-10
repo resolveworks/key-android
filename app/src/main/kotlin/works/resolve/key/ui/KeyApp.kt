@@ -14,7 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -25,7 +25,7 @@ import works.resolve.key.R
 /** The app's screens and their dialogs share one surface. */
 @Composable
 fun KeyApp(viewModel: KeyViewModel) {
-    val state = viewModel.uiState.collectAsStateWithLifecycle().value
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     val transcript = state.transcript
     val fresh = state.fresh
     val picker = state.directoryPicker
@@ -76,13 +76,6 @@ fun KeyApp(viewModel: KeyViewModel) {
                     viewModel::editFreshDraft
                 } else {
                     viewModel::editDraft
-                },
-                dictation = {
-                    key(state.hostUrl, transcript?.conversationId, fresh?.cwd) {
-                        DictationButton(enabled = state.canDictate) {
-                            viewModel.appendDictation(state, it)
-                        }
-                    }
                 },
                 onSend = if (fresh != null) viewModel::startNew else viewModel::send,
                 onDequeue = viewModel::dequeue,

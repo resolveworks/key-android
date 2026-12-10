@@ -907,37 +907,6 @@ class KeyViewModelTest {
     }
 
     @Test
-    fun `dictation appends to the latest draft without sending and ignores a different composer`() {
-        val cwd = "/tmp/current project"
-        reply = { path ->
-            when (path) {
-                "/api/conversations" -> sse(summaries(3, 7))
-                "/api/conversations/3" -> transcriptSse(snapshot(cwd = cwd))
-                "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
-                else -> missing()
-            }
-        }
-        val viewModel = connectedViewModel()
-        viewModel.open(3)
-        val transcript = viewModel.await { it.transcript?.frame != null }
-        viewModel.editDraft("I typed this")
-        viewModel.appendDictation(transcript, "  and said this  ")
-        assertEquals("I typed this and said this", viewModel.uiState.value.transcript?.draft)
-
-        viewModel.newConversationHere()
-        val fresh = viewModel.uiState.value
-        viewModel.editFreshDraft("Please:\n")
-        viewModel.appendDictation(transcript, "ignore this")
-        viewModel.appendDictation(fresh, "check the tests")
-        assertEquals("Please:\ncheck the tests", viewModel.uiState.value.fresh?.draft)
-
-        viewModel.open(7)
-        viewModel.appendDictation(fresh, "ignore this too")
-        assertEquals("", viewModel.uiState.value.transcript?.draft)
-        assertTrue(requests.none { it.method == "POST" })
-    }
-
-    @Test
     fun `the transcript path opens a fresh composer there without the picker`() {
         createReply = ::createdConversation
         val cwd = "/tmp/current project"

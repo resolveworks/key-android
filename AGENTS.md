@@ -5,6 +5,9 @@ directories belong to the remote host, not the Android device.
 
 ## Build and verification
 
+Trust upstream to test its documented behavior. Test what Key Android decides
+at the dependency boundary, not whether a library keeps its promises.
+
 Run commands from the repository root using the checked-in `./gradlew`.
 Configure the Android SDK with `ANDROID_HOME` or untracked `local.properties`;
 `app/build.gradle.kts` declares the required platform and build-tools versions.

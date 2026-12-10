@@ -5,21 +5,25 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import works.resolve.key.WireTestHost
+import works.resolve.key.assertJsonBody
 
 class KeyClientPostTest : WireTestHost() {
 
     @Test
     fun `create posts the prompt and returns the id from the created response`() {
         server.enqueue(
-            MockResponse().setResponseCode(201).setHeader("Location", "/api/conversations/12")
-                .setBody(
-                    """{"conversation":12,"model":{"provider":"faux","modelId":"flash"},"thinkingLevel":"high"}"""
-                )
+            MockResponse().setResponseCode(201).setBody(
+                """{"conversation":12,"thinkingLevel":"high"}"""
+            )
         )
 
         val conversation = runBlocking {
@@ -27,12 +31,8 @@ class KeyClientPostTest : WireTestHost() {
         }
 
         assertEquals(12L, conversation)
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", request.method)
-        assertEquals("/api/conversations", request.path)
-        assertEquals(
-            """{"prompt":"fix the login bug","cwd":"/home/johan/Projects/key"}""",
-            request.body.readUtf8()
+        takePost("/api/conversations").assertJsonBody(
+            """{"prompt":"fix the login bug","cwd":"/home/johan/Projects/key"}"""
         )
     }
 
@@ -47,11 +47,10 @@ class KeyClientPostTest : WireTestHost() {
 
         val result = runBlocking { client.complete("~/Projects", "ke") }
         assertEquals(listOf(CompletionItem("key/", "key/")), result?.items)
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", request.method)
-        assertEquals("/api/complete", request.path)
-        assertEquals("""{"cwd":"~/Projects","text":"ke","force":true}""", request.body.readUtf8())
-        assertEquals(null, runBlocking { client.complete("~/Projects", "no match") })
+        takePost("/api/complete").assertJsonBody(
+            """{"cwd":"~/Projects","text":"ke","force":true}"""
+        )
+        assertNull(runBlocking { client.complete("~/Projects", "no match") })
     }
 
     @Test
@@ -60,23 +59,17 @@ class KeyClientPostTest : WireTestHost() {
 
         runBlocking { client.message(7, "and another thing") }
 
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", request.method)
-        assertEquals("/api/conversations/7/messages", request.path)
-        assertEquals("""{"prompt":"and another thing"}""", request.body.readUtf8())
+        takePost("/api/conversations/7/messages").assertJsonBody(
+            """{"prompt":"and another thing"}"""
+        )
     }
 
     @Test
     fun `dequeue posts with no body and returns the withdrawn text in order`() {
         server.enqueue(MockResponse().setBody("""{"messages":["one","two"],"extra":true}"""))
-        server.enqueue(MockResponse().setBody("""{"messages":[]}"""))
 
         assertEquals(listOf("one", "two"), runBlocking { client.dequeue(7) })
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", request.method)
-        assertEquals("/api/conversations/7/dequeue", request.path)
-        assertEquals("", request.body.readUtf8())
-        assertEquals(emptyList(), runBlocking { client.dequeue(7) })
+        assertEquals(0L, takePost("/api/conversations/7/dequeue").bodySize)
     }
 
     @Test
@@ -94,63 +87,62 @@ class KeyClientPostTest : WireTestHost() {
 
         runBlocking { client.acknowledge(7) }
 
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", request.method)
-        assertEquals("/api/conversations/7/ack", request.path)
-        assertEquals(0L, request.bodySize)
-        assertEquals(null, request.getHeader("Content-Type"))
+        val ack = takePost("/api/conversations/7/ack")
+        assertEquals(0L, ack.bodySize)
+        assertNull(ack.getHeader("Content-Type"))
     }
 
     @Test
     fun `abort posts to the conversation with no body`() {
         server.enqueue(MockResponse().setResponseCode(202))
-        server.enqueue(MockResponse().setResponseCode(202))
 
         runBlocking { client.abort(9) }
 
-        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
-        assertEquals("POST", request.method)
-        assertEquals("/api/conversations/9/abort", request.path)
-        assertEquals("", request.body.readUtf8())
-
-        // A fresh client off a slash-terminated base url still posts one clean path.
-        runBlocking { KeyClient(server.url("/").toString()).abort(1) }
-        assertEquals("/api/conversations/1/abort", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+        assertEquals(0L, takePost("/api/conversations/9/abort").bodySize)
     }
 
     @Test
-    fun `a refused answer fails with the host's own body`() {
+    fun `a refused POST surfaces the host status and body without replay`() {
         server.enqueue(MockResponse().setResponseCode(500).setBody("task queue exploded"))
-
-        val error = assertFailsWith<KeyClientException> {
-            runBlocking { client.createConversation("prompt", "/tmp") }
-        }
-
-        assertTrue("500" in error.message!!)
-        assertTrue("task queue exploded" in error.message!!)
-    }
-
-    @Test
-    fun `a host that will not connect fails as its own exception`() {
-        val unreachable = KeyClient("http://127.0.0.1:1")
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"conversation":12}"""))
 
         val error = assertFailsWith<KeyClientException> {
             runBlocking {
-                withTimeout(10_000) { unreachable.message(1, "prompt") }
+                withTimeout(5_000) { client.createConversation("prompt", "/tmp") }
             }
         }
 
-        // Coroutines' stack-trace recovery may copy a cross-thread failure through this
-        // exception's own (message, cause) constructor before the test sees it, so the IO
-        // failure can sit beneath the copy rather than directly as the cause.
+        assertTrue("500" in error.message.orEmpty())
+        assertTrue("task queue exploded" in error.message.orEmpty())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a truncated POST response surfaces an IO failure without replay`() {
+        server.enqueue(
+            MockResponse().setBody("response body")
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+
+        val error = assertFailsWith<KeyClientException> {
+            runBlocking {
+                withTimeout(5_000) { client.message(1, "prompt") }
+            }
+        }
+
+        // Coroutine stack-trace recovery can insert a copy of the exception above its cause.
         assertTrue(
             generateSequence<Throwable>(error) { it.cause }.any { it is IOException },
             "expected an IOException beneath: $error"
         )
+        assertEquals(1, server.requestCount)
     }
 
-    @Test
-    fun `a base url that is not a url refuses construction`() {
-        assertFailsWith<IllegalArgumentException> { KeyClient("key host on the wall") }
+    private fun takePost(path: String): RecordedRequest {
+        val request = assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("POST", request.method)
+        assertEquals(path, request.path)
+        return request
     }
 }

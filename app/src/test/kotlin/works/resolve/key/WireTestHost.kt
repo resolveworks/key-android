@@ -2,6 +2,8 @@ package works.resolve.key
 
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
+import kotlin.test.assertEquals
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -9,6 +11,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import works.resolve.key.net.KeyClient
 import works.resolve.key.net.KeyDocs
 
@@ -31,6 +34,10 @@ abstract class WireTestHost {
     fun stopHost() {
         server.shutdown()
     }
+}
+
+internal fun RecordedRequest.assertJsonBody(expected: String) {
+    assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(body.readUtf8()))
 }
 
 internal fun sse(vararg frames: String): MockResponse = sseResponse(

@@ -22,19 +22,16 @@ class TranscriptMarkdownTest {
     }
 
     @Test
-    fun growthAndRewritesReplaceTheCurrentParseAndItsReferences() {
+    fun growthAndRewritesReplaceTheCurrentParse() {
         val parser = TranscriptMarkdownParser(capacity = 2)
         val settled = parser.parse("settled", 0, "An earlier reply")
-        val draft = "A [link][dest].\n\n[dest]: https://example.com"
+        val draft = "A **draft**."
         val grown = "$draft\n\nA new paragraph."
-        val rewritten = "A [link][dest]."
+        val rewritten = "A **reply**."
 
-        val initial = assertIs<State.Success>(parser.parse("live", 0, draft))
-        assertEquals("https://example.com", initial.referenceLinkHandler.find("[dest]"))
+        parser.parse("live", 0, draft)
         assertEquals(grown, assertIs<State.Success>(parser.parse("live", 0, grown)).content)
-        val replacement = assertIs<State.Success>(parser.parse("live", 0, rewritten))
-        assertEquals(rewritten, replacement.content)
-        assertEquals("", replacement.referenceLinkHandler.find("[dest]"))
+        assertEquals(rewritten, assertIs<State.Success>(parser.parse("live", 0, rewritten)).content)
         // New versions of a live slot should not churn other entries out of the cache.
         assertSame(settled, parser.parse("settled", 0, "An earlier reply"))
     }

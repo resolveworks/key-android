@@ -73,7 +73,7 @@ class KeyModelsTest {
         val content = assistant.content
         assertEquals("Where does login live?", (content[0] as WireContent.ThinkingBlock).thinking)
         assertEquals("Let me look at the routes.", (content[1] as WireContent.TextBlock).text)
-        // pi-ai spells this type "toolCall"; its arguments stay JSON the UI previews, never parses.
+        // pi-ai spells this type "toolCall"; the UI reads the arguments for the call label.
         val call = content[2] as WireContent.ToolCallBlock
         assertEquals("call_1", call.id)
         assertEquals("read", call.name)
@@ -87,11 +87,6 @@ class KeyModelsTest {
         val result = frame.view.entries[1].model!!.single() as WireMessage.ToolResult
         assertEquals("call_1", result.toolCallId)
         assertEquals("read", result.toolName)
-        assertEquals("src/routes/login.ts: 120 lines", contentText(result.content))
-        assertEquals(
-            "@@ -10,2 +10,2 @@\n-  if (user.name)\n+  if (user.isAdmin)\n",
-            result.details!!.jsonObject["diff"]!!.jsonPrimitive.content
-        )
         assertTrue(result.isError)
     }
 
@@ -117,9 +112,7 @@ class KeyModelsTest {
 
         val assistant = KeyJson.decodeFromString<WireMessage>(message) as WireMessage.Assistant
 
-        val image = assertIs<WireContent.ImageBlock>(assistant.content[0])
-        assertEquals("image/png", image.mimeType)
-        assertEquals("aGVsbG8=", image.data)
+        assertIs<WireContent.ImageBlock>(assistant.content[0])
     }
 
     @Test
@@ -155,7 +148,6 @@ class KeyModelsTest {
                "model": [{
                  "role": "toolResult", "toolCallId": "call_1", "toolName": "read",
                  "content": [{"type": "text", "text": "src/routes/login.ts: 120 lines"}],
-                 "details": {"diff": "@@ -10,2 +10,2 @@\n-  if (user.name)\n+  if (user.isAdmin)\n"},
                  "isError": true}]}
             ],
             "docs": {

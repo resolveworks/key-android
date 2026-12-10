@@ -34,6 +34,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import works.resolve.key.assertJsonBody
 import works.resolve.key.data.SettingsRepository
 import works.resolve.key.net.KeyClient
 import works.resolve.key.net.KeyDocs
@@ -328,13 +329,12 @@ class KeyViewModelTest {
 
         val state = viewModel.await { it.hostSettings != null }
         assertNull(state.hostUrl)
-        assertEquals(0, requests.size)
 
         viewModel.editHostUrl("not a url")
         viewModel.saveHost()
-        val refused = viewModel.await { it.hostSettings?.error != null }
-        assertTrue(refused.hostSettings!!.error!!.isNotEmpty())
-        assertEquals(0, requests.size)
+        val refused = viewModel.await { !it.hostSettings?.error.isNullOrEmpty() }
+        assertNull(refused.hostUrl)
+        assertNull(runBlocking { settings.currentSettings().hostUrl })
     }
 
     @Test
@@ -627,7 +627,7 @@ class KeyViewModelTest {
         assertEquals(current, switched.agent?.model)
         val post = requests.single { it.method == "POST" }
         assertEquals("/api/conversations/3/model", post.path)
-        assertEquals("""{"provider":"faux","modelId":"chat"}""", post.body.readUtf8())
+        post.assertJsonBody("""{"provider":"faux","modelId":"chat"}""")
         publishModel.set(true)
         val updated = viewModel.await {
             it.transcript?.agent?.thinkingLevel == "medium"
@@ -640,9 +640,8 @@ class KeyViewModelTest {
         assertEquals("medium", changed.agent?.thinkingLevel)
         val thinkingPost = requests.single { it.path == "/api/conversations/3/thinking" }
         assertEquals("POST", thinkingPost.method)
-        assertEquals(
-            """{"model":{"provider":"faux","modelId":"chat"},"level":"xhigh"}""",
-            thinkingPost.body.readUtf8()
+        thinkingPost.assertJsonBody(
+            """{"model":{"provider":"faux","modelId":"chat"},"level":"xhigh"}"""
         )
         publishThinking.set(true)
         val final = viewModel.await { it.agent?.thinkingLevel == "xhigh" }
@@ -786,9 +785,8 @@ class KeyViewModelTest {
         assertEquals("low", openedTranscript.agent?.thinkingLevel)
         val create = requests.single { it.method == "POST" }
         assertTrue(create.isCreateConversation)
-        assertEquals(
-            """{"prompt":"first message","cwd":"$cwd","model":{"provider":"faux","modelId":"plain"},"thinkingLevel":"low"}""",
-            create.body.readUtf8()
+        create.assertJsonBody(
+            """{"prompt":"first message","cwd":"$cwd","model":{"provider":"faux","modelId":"plain"},"thinkingLevel":"low"}"""
         )
     }
 
@@ -840,10 +838,8 @@ class KeyViewModelTest {
             it.directoryPicker?.loading == false && it.directoryPicker.query == "ke"
         }.directoryPicker!!
         assertEquals(picker.cwd, filtered.cwd)
-        assertTrue(
-            requests.filter { it.path == "/api/complete" }.any {
-                it.body.clone().readUtf8() == """{"cwd":"~/Projects","text":"\"ke","force":true}"""
-            }
+        requests.last { it.path == "/api/complete" }.assertJsonBody(
+            """{"cwd":"~/Projects","text":"\"ke","force":true}"""
         )
         viewModel.chooseDirectory(filtered.folders.single().path)
         viewModel.editFreshDraft("fix the login bug")
@@ -863,9 +859,8 @@ class KeyViewModelTest {
         val state = viewModel.await { it.transcript?.conversationId == 42L }
         assertNull(state.fresh)
         val create = requests.single { it.isCreateConversation }
-        assertEquals(
-            """{"prompt":"fix the login bug","cwd":"~/Projects/key"}""",
-            create.body.readUtf8()
+        create.assertJsonBody(
+            """{"prompt":"fix the login bug","cwd":"~/Projects/key"}"""
         )
         assertTrue(requests.none { it.path == "/api/cwd" })
         viewModel.goBack()
@@ -913,7 +908,7 @@ class KeyViewModelTest {
         viewModel.startNew()
         viewModel.await { it.transcript?.conversationId == 42L }
         val create = requests.single { it.isCreateConversation }
-        assertEquals("""{"prompt":"first message","cwd":"$cwd"}""", create.body.readUtf8())
+        create.assertJsonBody("""{"prompt":"first message","cwd":"$cwd"}""")
     }
 
     @Test

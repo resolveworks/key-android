@@ -3,7 +3,6 @@ package works.resolve.key.net
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -29,12 +28,11 @@ class TranscriptReplicaTest {
     @Test
     fun `captured live call and draft are replaced by their settled entries`() {
         val replica = TranscriptReplica()
-        val frames = captures.getValue("tool-live-settlement").map { event ->
-            replica.read(event.event, event.data)
+        val rows = captures.getValue("tool-live-settlement").map { event ->
+            projectTranscript(replica.read(event.event, event.data))
         }
-        val rows = frames.map { projectTranscript(it) }
-        // Output is present on the wire, but the transcript only shows the call and its status.
-        assertEquals("reading…", KeyDocs.live(frames[2].view)?.tools?.single()?.output)
+        // The next event adds tool output, which does not change the transcript rows.
+        assertEquals(rows[1], rows[2])
         val progress = rows[2].flatMap { (it as? TranscriptRow.Assistant)?.blocks.orEmpty() }
             .filterIsInstance<AssistantBlock.RunningCall>().single()
         assertEquals("fixture_tool", progress.name)
@@ -73,8 +71,16 @@ class TranscriptReplicaTest {
 
     @Test
     fun `invalid event shapes and bad batches cannot change the prior state`() {
-        val replica = opened()
-        val previous = replica.state
+        val (snapshotEvent, snapshotData) = snapshot()
+        val replica = TranscriptReplica()
+        replica.read(snapshotEvent, snapshotData)
+        val previous = KeyJson.parseToJsonElement(snapshotData).jsonObject
+
+        fun reject(event: String, data: String) {
+            assertFails("accepted $event $data") { replica.read(event, data) }
+            assertEquals(previous, replica.state)
+        }
+
         val badOps = listOf(
             """["x",["docs"]]""",
             """["r",{}]""",
@@ -86,15 +92,11 @@ class TranscriptReplicaTest {
             """["s",["entries"],null]"""
         )
         for (badOp in badOps) {
-            assertFails("accepted $badOp") {
-                replica.read("delta", """{"ops":[["s",["docs","array"],[0,1]],$badOp]}""")
-            }
-            assertSame(previous, replica.state)
+            reject("delta", """{"ops":[["s",["docs","array"],[0,1]],$badOp]}""")
         }
-        assertFails { replica.read("snapshot", """{"view":{},"contextTokens":0}""") }
-        assertFails { replica.read("delta", """{"ops":[],"stats":null}""") }
-        assertFails { replica.read("other", "{}") }
-        assertSame(previous, replica.state)
+        reject("snapshot", """{"view":{},"contextTokens":0}""")
+        reject("delta", """{"ops":[],"stats":null}""")
+        reject("other", "{}")
     }
 
     private fun opened(): TranscriptReplica = TranscriptReplica().apply {

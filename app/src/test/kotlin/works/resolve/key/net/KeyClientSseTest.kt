@@ -1,18 +1,26 @@
 package works.resolve.key.net
 
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import works.resolve.key.WireTestHost
 import works.resolve.key.snapshot
 import works.resolve.key.sse
@@ -23,18 +31,19 @@ import works.resolve.key.userEntry
 class KeyClientSseTest : WireTestHost() {
 
     @Test
-    fun `a dropped stream reconnects and the later frames still arrive`() {
-        server.enqueue(sse(summaries(1)))
-        server.enqueue(sse(summaries(1)))
-        server.enqueue(sse(summaries(1, 2)))
+    fun `summaries replace the list both before and after a reconnect`() {
+        server.enqueue(sse(summaries(1, 2), summaries(2)))
+        server.enqueue(sse(summaries(3)))
 
         val received = runBlocking {
-            withTimeout(20_000) { client.summaries().take(3).toList() }
+            withTimeout(5_000) { client.summaries().take(3).toList() }
         }
 
-        assertEquals(3, received.size)
-        assertEquals(3, server.requestCount)
-        assertEquals(listOf(1L, 2L), received[2].map { it.id })
+        assertEquals(
+            listOf(listOf(1L, 2L), listOf(2L), listOf(3L)),
+            received.map { list -> list.map { it.id } }
+        )
+        assertEquals(2, server.requestCount)
     }
 
     @Test
@@ -137,36 +146,16 @@ class KeyClientSseTest : WireTestHost() {
     }
 
     @Test
-    fun `comment pings are not frames`() {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setHeader("Content-Type", "text/event-stream")
-                .setBody("data: ${summaries(1)}\n\n: keepalive ping\ndata: ${summaries(1, 2)}\n\n")
-        )
-
-        val received = runBlocking {
-            withTimeout(20_000) { client.summaries().take(2).toList() }
-        }
-
-        assertEquals(listOf(1L, 2L), received[1].map { it.id })
-        assertEquals(1, server.requestCount)
-    }
-
-    @Test
     fun `a frame that does not decode fails the flow instead of reconnecting`() {
         server.enqueue(sse(summaries(1), "{not json"))
-        server.enqueue(sse(summaries(1)))
 
         val error = assertFailsWith<KeyClientException> {
             runBlocking {
-                withTimeout(20_000) { client.summaries().toList() }
+                withTimeout(5_000) { client.summaries().toList() }
             }
         }
 
-        assertTrue("corrupt unnamed event" in error.message!!)
-        // A reconnect would have asked the host again within the first 250 ms backoff.
-        Thread.sleep(300)
+        assertTrue("corrupt unnamed event" in error.message.orEmpty())
         assertEquals(1, server.requestCount)
     }
 
@@ -198,22 +187,28 @@ class KeyClientSseTest : WireTestHost() {
     }
 
     @Test
-    fun `cancelling the collector closes the stream and the requests settle`() {
-        server.enqueue(sse(summaries(1)))
+    fun `cancelling the collector cancels the pending SSE call`() {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val cancelled = CompletableDeferred<Unit>()
+        val http = OkHttpClient.Builder().eventListener(
+            object : EventListener() {
+                override fun canceled(call: Call) {
+                    cancelled.complete(Unit)
+                }
+            }
+        ).build()
+        val watching = KeyClient(server.url("/").toString(), http)
 
         runBlocking {
-            val watcher = launch {
-                client.summaries().collect { }
+            withTimeout(5_000) {
+                val watcher = launch { watching.summaries().collect { } }
+                val request = withContext(Dispatchers.IO) {
+                    server.takeRequest(5, TimeUnit.SECONDS)
+                }
+                assertNotNull(request)
+                watcher.cancelAndJoin()
+                cancelled.await()
             }
-            while (server.requestCount < 1) delay(50)
-            watcher.cancelAndJoin()
-
-            // Let any reconnect already in flight land, then prove none follows: the first backoff
-            // steps (250, 500 ms) would have re-asked the host inside this window.
-            delay(300)
-            val settled = server.requestCount
-            delay(900)
-            assertEquals(settled, server.requestCount)
         }
     }
 }

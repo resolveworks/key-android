@@ -61,6 +61,10 @@ data class KeyUiState(
         get() = hostUrl != null && directoryPicker == null && hostSettings == null &&
             agentPicker == null
 
+    internal val canDictate: Boolean
+        get() = directoryPicker == null && hostSettings == null && agentPicker == null &&
+            (fresh?.sending == false || transcript?.transferringDraft == false)
+
     /** Whether this conversation's own run is in flight, as the host's summaries say. */
     fun streaming(conversationId: Long): Boolean =
         summaries?.any { it.id == conversationId && it.streaming } == true
@@ -143,6 +147,9 @@ class KeyViewModel(
     private var composerReturnTrail = emptyList<DirectoryPickerState>()
     private var composerReturnConversation: Long? = null
 
+    // Only jumps through transcript tool links add Back destinations.
+    private val toolReturnTrail = ArrayDeque<Long>()
+
     private sealed interface Destination {
         data class Folder(val path: String) : Destination
         data class Conversation(val id: Long) : Destination
@@ -190,6 +197,7 @@ class KeyViewModel(
         summariesJob?.cancel()
         stopChat()
         resetComposerNavigation()
+        toolReturnTrail.clear()
         client = next
         _uiState.update {
             it.copy(
@@ -220,8 +228,21 @@ class KeyViewModel(
         }
     }
 
-    /** Open a conversation: its transcript streams in over the list. */
+    /** Open a conversation directly, with the list behind it. */
     fun open(conversationId: Long) {
+        toolReturnTrail.clear()
+        openTranscript(conversationId)
+    }
+
+    /** Follow a tool's link on this host without waiting for its target to appear in the list. */
+    internal fun openToolConversation(conversationId: Long) {
+        val current = _uiState.value.transcript?.conversationId ?: return
+        if (conversationId == current) return
+        toolReturnTrail.addLast(current)
+        openTranscript(conversationId)
+    }
+
+    private fun openTranscript(conversationId: Long) {
         if (client == null) return
         val key = draftKey(Destination.Conversation(conversationId)) ?: return
         stopChat()
@@ -265,14 +286,21 @@ class KeyViewModel(
         val state = _uiState.value
         when {
             state.agentPicker != null -> dismissAgentPicker()
+
             state.directoryPicker != null -> backFromDirectoryPicker()
+
             state.fresh != null -> closeFresh()
-            state.transcript != null -> close()
+
+            state.transcript != null -> {
+                val previous = toolReturnTrail.removeLastOrNull()
+                if (previous != null) openTranscript(previous) else close()
+            }
         }
     }
 
     /** Back to the list: the transcript's watch and any page request end with it. */
     fun close() {
+        toolReturnTrail.clear()
         stopChat()
         _uiState.update { it.copy(transcript = null, agentPicker = null, banner = null) }
     }
@@ -529,6 +557,23 @@ class KeyViewModel(
         _uiState.update { it.copy(transcript = it.transcript?.copy(draft = draft)) }
     }
 
+    /** Append a final result to the latest draft, but never to a different composer. */
+    internal fun appendDictation(origin: KeyUiState, result: String) {
+        val state = _uiState.value
+        if (!state.canDictate || state.hostUrl != origin.hostUrl ||
+            state.transcript?.conversationId != origin.transcript?.conversationId ||
+            state.fresh?.cwd != origin.fresh?.cwd
+        ) {
+            return
+        }
+        val text = result.trim()
+        if (text.isEmpty()) return
+        val draft = state.fresh?.draft ?: state.transcript?.draft.orEmpty()
+        val separator = if (draft.isNotEmpty() && !draft.last().isWhitespace()) " " else ""
+        val updated = draft + separator + text
+        if (state.fresh != null) editFreshDraft(updated) else editDraft(updated)
+    }
+
     fun newConversation() {
         resetComposerNavigation()
         completeDirectory(DirectoryPickerState(HostDirectory.PROJECTS))
@@ -709,7 +754,7 @@ class KeyViewModel(
         if (_uiState.value.fresh?.sending != false) return
         val conversation = composerReturnConversation
         if (conversation != null) {
-            open(conversation)
+            openTranscript(conversation)
             return
         }
         stopChat()

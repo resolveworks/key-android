@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -13,6 +14,7 @@ import works.resolve.key.net.ConversationRecord
 import works.resolve.key.net.ConversationView
 import works.resolve.key.net.EntryRecord
 import works.resolve.key.net.Frame
+import works.resolve.key.net.KeyJson
 import works.resolve.key.net.Stats
 import works.resolve.key.net.WireContent
 import works.resolve.key.net.WireMessage
@@ -151,6 +153,100 @@ class TranscriptProjectionTest {
         val result = rows.single() as TranscriptRow.ToolResult
         assertTrue(result.isError)
         assertNull(result.detail)
+    }
+
+    @Test
+    fun `settled conversation tools link from their own result even without the call entry`() {
+        val entries = KeyJson.decodeFromString<List<EntryRecord>>(
+            """
+            [
+              {"id": 4, "conversationId": 3, "kind": "pi.tool-result", "model": [{
+                "role": "toolResult", "toolName": "delegate", "toolCallId": "delegate_1",
+                "content": [{"type": "text", "text": "The worker was interrupted."}],
+                "details": {"conversationId": 72}, "isError": true
+              }]},
+              {"id": 5, "conversationId": 3, "kind": "pi.tool-result", "model": [{
+                "role": "toolResult", "toolName": "start_conversation", "toolCallId": "start_1",
+                "content": [{"type": "text", "text": "Started conversation #81."}],
+                "details": {"conversationId": 81}, "isError": false
+              }]}
+            ]
+            """.trimIndent()
+        )
+
+        assertEquals(
+            listOf(
+                TranscriptRow.ToolResult("4:0", "delegate", null, isError = true, 72L),
+                TranscriptRow.ToolResult("5:0", "start_conversation", null, isError = false, 81L)
+            ),
+            projectTranscript(frame(entries))
+        )
+    }
+
+    @Test
+    fun `only conversation tools with a positive numeric ID get a link`() {
+        val entries = listOf(
+            result(
+                1,
+                "shell",
+                "shell",
+                "Started conversation #81.",
+                details = target(JsonPrimitive(81))
+            ),
+            result(2, "start", "start_conversation", "Started conversation #81.")
+        ) + listOf(JsonNull, JsonPrimitive("81"), JsonPrimitive(0), JsonPrimitive(81.5))
+            .mapIndexed { index, invalid ->
+                result(
+                    (index + 3).toLong(),
+                    "delegate_$index",
+                    "delegate",
+                    "",
+                    details = target(invalid)
+                )
+            }
+
+        val rows = projectTranscript(frame(entries)).filterIsInstance<TranscriptRow.ToolResult>()
+        assertEquals(entries.size, rows.size)
+        assertTrue(rows.all { it.targetConversationId == null })
+    }
+
+    @Test
+    fun `a live delegate links only after its matching slot reports a conversation`() {
+        val entries = listOf(assistant(2, call("call_1", "delegate", "/project")))
+        fun project(entries: List<EntryRecord>, details: JsonElement? = null) = projectTranscript(
+            frame(
+                entries,
+                mapOf(
+                    "pi.live" to buildJsonObject {
+                        put(
+                            "tools",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("callId", "call_1")
+                                        put("name", "delegate")
+                                        put("status", "running")
+                                        details?.let { put("details", it) }
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+            )
+        ).single() as TranscriptRow.Assistant
+
+        val running = AssistantBlock.RunningCall("delegate", "/project")
+        val details = target(JsonPrimitive(72))
+        assertEquals(listOf(running), project(entries).blocks)
+        assertEquals(
+            listOf(running.copy(targetConversationId = 72)),
+            project(entries, details).blocks
+        )
+        assertEquals(
+            listOf(running.copy(detail = null, targetConversationId = 72)),
+            project(emptyList(), details).blocks
+        )
     }
 
     @Test
@@ -330,7 +426,8 @@ class TranscriptProjectionTest {
         callId: String,
         name: String,
         output: String,
-        isError: Boolean = false
+        isError: Boolean = false,
+        details: JsonElement? = null
     ): EntryRecord = EntryRecord(
         id,
         3,
@@ -340,10 +437,13 @@ class TranscriptProjectionTest {
                 toolCallId = callId,
                 toolName = name,
                 content = JsonPrimitive(output),
+                details = details,
                 isError = isError
             )
         )
     )
+
+    private fun target(id: JsonElement): JsonElement = buildJsonObject { put("conversationId", id) }
 
     private fun text(value: String): WireContent = WireContent.TextBlock(value)
 

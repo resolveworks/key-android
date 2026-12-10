@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +29,7 @@ import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMe
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -81,8 +83,10 @@ internal fun TranscriptScreen(
     ringCount: Int?,
     onAcknowledge: (() -> Unit)?,
     banner: Banner?,
+    onOpenToolConversation: (Long) -> Unit,
     onLoadHistory: (LongRange) -> Unit,
     onDraftChange: (String) -> Unit,
+    dictation: @Composable () -> Unit,
     onSend: () -> Unit,
     onDequeue: () -> Unit,
     onAbort: () -> Unit,
@@ -115,6 +119,7 @@ internal fun TranscriptScreen(
                     R.string.connecting_transcript
                 },
                 loadingHistory = transcript?.loadingHistory == true,
+                onOpenToolConversation = onOpenToolConversation,
                 onLoadHistory = onLoadHistory,
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
@@ -144,6 +149,7 @@ internal fun TranscriptScreen(
             queued = queued,
             streaming = streaming,
             onDraftChange = onDraftChange,
+            dictation = dictation,
             onSend = onSend,
             onDequeue = onDequeue,
             onAbort = onAbort,
@@ -158,6 +164,7 @@ private fun TranscriptList(
     rows: List<TranscriptRow>, // Newest first for the reversed layout.
     @StringRes emptyMessage: Int,
     loadingHistory: Boolean,
+    onOpenToolConversation: (Long) -> Unit,
     onLoadHistory: (LongRange) -> Unit,
     modifier: Modifier
 ) {
@@ -195,7 +202,13 @@ private fun TranscriptList(
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)
         ) {
             items(rows, key = { it.key }) { row ->
-                TranscriptRowView(row, markdown, loadingHistory, onLoadHistory)
+                TranscriptRowView(
+                    row,
+                    markdown,
+                    loadingHistory,
+                    onOpenToolConversation,
+                    onLoadHistory
+                )
             }
         }
     }
@@ -206,6 +219,7 @@ private fun TranscriptRowView(
     row: TranscriptRow,
     markdown: TranscriptMarkdownParser,
     loadingHistory: Boolean,
+    onOpenToolConversation: (Long) -> Unit,
     onLoadHistory: (LongRange) -> Unit
 ) {
     when (row) {
@@ -228,7 +242,7 @@ private fun TranscriptRowView(
             }
         }
 
-        is TranscriptRow.Assistant -> AssistantMessage(row, markdown)
+        is TranscriptRow.Assistant -> AssistantMessage(row, markdown, onOpenToolConversation)
 
         is TranscriptRow.ToolResult -> ToolCallLine(
             name = row.name,
@@ -236,6 +250,8 @@ private fun TranscriptRowView(
             status = stringResource(
                 if (row.isError) R.string.tool_failed else R.string.tool_succeeded
             ),
+            targetConversationId = row.targetConversationId,
+            onOpenToolConversation = onOpenToolConversation,
             color = colorResource(if (row.isError) R.color.tool_failure else R.color.tool_success)
         )
 
@@ -268,7 +284,11 @@ private fun TranscriptRowView(
 }
 
 @Composable
-private fun AssistantMessage(row: TranscriptRow.Assistant, markdown: TranscriptMarkdownParser) {
+private fun AssistantMessage(
+    row: TranscriptRow.Assistant,
+    markdown: TranscriptMarkdownParser,
+    onOpenToolConversation: (Long) -> Unit
+) {
     val copyText = remember(row.blocks) { row.copyText }
     CopyableMessage(copyText, Modifier.fillMaxWidth()) {
         Column(
@@ -294,7 +314,9 @@ private fun AssistantMessage(row: TranscriptRow.Assistant, markdown: TranscriptM
                             stringResource(R.string.running)
                         } else {
                             block.status
-                        }
+                        },
+                        targetConversationId = block.targetConversationId,
+                        onOpenToolConversation = onOpenToolConversation
                     )
 
                     is AssistantBlock.Failure -> Text(
@@ -347,12 +369,14 @@ private fun CopyableMessage(
     )
 }
 
-/** A call's name and argument, never its output. */
+/** A call's name, argument and status, with a link if it opened another conversation. */
 @Composable
 private fun ToolCallLine(
     name: String,
     detail: String?,
     status: String,
+    targetConversationId: Long?,
+    onOpenToolConversation: (Long) -> Unit,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
     val label = remember(name, detail) {
@@ -364,8 +388,17 @@ private fun ToolCallLine(
             }
         }
     }
+    val action = if (targetConversationId != null) {
+        Modifier.clickable(
+            role = Role.Button,
+            onClickLabel = stringResource(R.string.open_tool_conversation, targetConversationId),
+            onClick = { onOpenToolConversation(targetConversationId) }
+        ).heightIn(min = 48.dp)
+    } else {
+        Modifier
+    }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().then(action).padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -382,6 +415,14 @@ private fun ToolCallLine(
             style = MaterialTheme.typography.labelSmall,
             color = color
         )
+        if (targetConversationId != null) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
     }
 }
 
@@ -510,6 +551,7 @@ private fun Composer(
     queued: List<String>,
     streaming: Boolean,
     onDraftChange: (String) -> Unit,
+    dictation: @Composable () -> Unit,
     onSend: () -> Unit,
     onDequeue: () -> Unit,
     onAbort: () -> Unit,
@@ -583,6 +625,7 @@ private fun Composer(
                         )
                     }
                 }
+                dictation()
                 IconButton(onClick = onSend, enabled = draft.isNotBlank() && !transferringDraft) {
                     Icon(
                         Icons.AutoMirrored.Filled.Send,

@@ -122,6 +122,39 @@ class KeyViewModelTest {
     }
 
     @Test
+    fun `tool links open unlisted conversations and Back retraces the jumps`() {
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+                "/api/conversations/3" -> transcriptSse(snapshot())
+                "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
+                "/api/conversations/9" -> transcriptSse(snapshot(conversationId = 9))
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.await { it.summaries != null }
+
+        fun awaitTranscript(id: Long): TranscriptState =
+            viewModel.await { it.transcript?.frame?.view?.conversation?.id == id }.transcript!!
+
+        viewModel.open(3)
+        awaitTranscript(3)
+        viewModel.editDraft("unfinished prompt")
+        viewModel.openToolConversation(7)
+        awaitTranscript(7)
+        viewModel.openToolConversation(9)
+        awaitTranscript(9)
+
+        viewModel.goBack()
+        awaitTranscript(7)
+        viewModel.goBack()
+        assertEquals("unfinished prompt", awaitTranscript(3).draft)
+        viewModel.goBack()
+        assertNull(viewModel.uiState.value.transcript)
+    }
+
+    @Test
     fun `only an explicit acknowledgment posts and summaries update the ring`() {
         val requested = CountDownLatch(1)
         fun respondWith(frame: String) {
@@ -871,6 +904,37 @@ class KeyViewModelTest {
         viewModel.newConversation()
         viewModel.chooseDirectory(folder.path)
         assertEquals("", viewModel.uiState.value.fresh?.draft)
+    }
+
+    @Test
+    fun `dictation appends to the latest draft without sending and ignores a different composer`() {
+        val cwd = "/tmp/current project"
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3, 7))
+                "/api/conversations/3" -> transcriptSse(snapshot(cwd = cwd))
+                "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.open(3)
+        val transcript = viewModel.await { it.transcript?.frame != null }
+        viewModel.editDraft("I typed this")
+        viewModel.appendDictation(transcript, "  and said this  ")
+        assertEquals("I typed this and said this", viewModel.uiState.value.transcript?.draft)
+
+        viewModel.newConversationHere()
+        val fresh = viewModel.uiState.value
+        viewModel.editFreshDraft("Please:\n")
+        viewModel.appendDictation(transcript, "ignore this")
+        viewModel.appendDictation(fresh, "check the tests")
+        assertEquals("Please:\ncheck the tests", viewModel.uiState.value.fresh?.draft)
+
+        viewModel.open(7)
+        viewModel.appendDictation(fresh, "ignore this too")
+        assertEquals("", viewModel.uiState.value.transcript?.draft)
+        assertTrue(requests.none { it.method == "POST" })
     }
 
     @Test

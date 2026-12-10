@@ -276,7 +276,8 @@ object KeyDocs {
         val callId: String,
         val name: String,
         val status: String,
-        val output: String? = null
+        val output: String? = null,
+        val details: JsonElement? = null
     )
 
     @Serializable

@@ -32,12 +32,13 @@ sealed interface TranscriptRow {
             get() = blocks.filterIsInstance<AssistantBlock.Text>().joinToString("\n") { it.text }
     }
 
-    /** One answered call: show its name, identifying argument, and whether it failed. */
+    /** One answered call: show its name, identifying argument, and status; link any chat it opened. */
     data class ToolResult(
         override val key: String,
         val name: String,
         val detail: String?,
-        val isError: Boolean
+        val isError: Boolean,
+        val targetConversationId: Long? = null
     ) : TranscriptRow
 
     /** Where the context was reset or compacted. */
@@ -57,8 +58,12 @@ sealed interface AssistantBlock {
     data class Thinking(val text: String) : AssistantBlock
 
     /** A call whose result has not landed: still running on the host. */
-    data class RunningCall(val name: String, val detail: String?, val status: String = "running") :
-        AssistantBlock
+    data class RunningCall(
+        val name: String,
+        val detail: String?,
+        val status: String = "running",
+        val targetConversationId: Long? = null
+    ) : AssistantBlock
 
     /** The message ended in something other than an answer. */
     data class Failure(val text: String) : AssistantBlock
@@ -94,9 +99,7 @@ fun projectTranscript(frame: Frame, history: TranscriptHistory? = null): List<Tr
             it.callId !in calls.details && it.callId !in calls.answered && it.callId !in draftCalls
         }
         if (unanchored.isNotEmpty()) {
-            val blocks = unanchored.map {
-                AssistantBlock.RunningCall(it.name, null, it.status)
-            }
+            val blocks = unanchored.map { runningCall(it.name, null, it) }
             add(TranscriptRow.Assistant("live-tools", blocks, live = true))
         }
     }
@@ -150,7 +153,8 @@ private fun entryRows(entry: EntryRecord, calls: Calls): List<TranscriptRow> = w
                 key = key(entry.id, index),
                 name = result.toolName,
                 detail = calls.details[result.toolCallId],
-                isError = result.isError
+                isError = result.isError,
+                targetConversationId = toolConversationId(result.toolName, result.details)
             )
         }
 
@@ -189,14 +193,7 @@ private fun blocksOf(
             }
 
             is WireContent.ToolCallBlock -> if (block.id !in calls.answered) {
-                val slot = calls.live[block.id]
-                add(
-                    AssistantBlock.RunningCall(
-                        name = slot?.name ?: block.name,
-                        detail = detail(block.arguments),
-                        status = slot?.status ?: "running"
-                    )
-                )
+                add(runningCall(block.name, detail(block.arguments), calls.live[block.id]))
             }
 
             is WireContent.ImageBlock -> Unit
@@ -204,6 +201,21 @@ private fun blocksOf(
     }
     if (live && isEmpty()) add(AssistantBlock.Working)
     failure(stopReason, errorMessage)?.let { add(AssistantBlock.Failure(it)) }
+}
+
+private fun runningCall(name: String, detail: String?, slot: KeyDocs.LiveTool?) =
+    AssistantBlock.RunningCall(
+        name = slot?.name ?: name,
+        detail = detail,
+        status = slot?.status ?: "running",
+        targetConversationId = slot?.let { toolConversationId(it.name, it.details) }
+    )
+
+/** These host tools publish the exact destination in their details, not their displayed output. */
+private fun toolConversationId(name: String, details: JsonElement?): Long? {
+    if (name != "delegate" && name != "start_conversation") return null
+    val id = (details as? JsonObject)?.get("conversationId") as? JsonPrimitive ?: return null
+    return if (id.isString) null else id.content.toLongOrNull()?.takeIf { it > 0 }
 }
 
 /** How a message that is not an answer ended. */

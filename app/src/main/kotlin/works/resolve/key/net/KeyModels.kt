@@ -115,9 +115,7 @@ data class Summary(
     /** This conversation's own run is in flight. */
     val streaming: Boolean,
     /** A result is awaiting explicit acknowledgment. */
-    val attention: Boolean,
-    /** The host includes this conversation in ring navigation, in summaries list order. */
-    val inRing: Boolean
+    val attention: Boolean
 )
 
 /** What a view cannot say: the branch, and the context window it spends. */

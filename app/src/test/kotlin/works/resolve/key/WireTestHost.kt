@@ -56,8 +56,7 @@ private fun sseResponse(body: String): MockResponse = MockResponse()
 internal fun summaries(
     vararg ids: Long,
     streaming: Set<Long> = emptySet(),
-    attention: Set<Long> = emptySet(),
-    inRing: Set<Long> = emptySet()
+    attention: Set<Long> = emptySet()
 ): String = ids.joinToString(",", "[", "]") { id ->
     buildJsonObject {
         put("id", id)
@@ -67,7 +66,6 @@ internal fun summaries(
         put("depth", 0)
         put("streaming", id in streaming)
         put("attention", id in attention)
-        put("inRing", id in inRing)
     }.toString()
 }
 

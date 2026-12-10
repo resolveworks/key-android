@@ -22,9 +22,9 @@ class KeyModelsTest {
     fun `a summaries frame decodes into the snapshot list`() {
         val frame = """
             [{"id": 7, "title": "fix the login bug", "role": "root", "cwd": "/home/johan/Projects/key",
-              "depth": 0, "streaming": true, "attention": false, "inRing": true, "extra": 42},
+              "depth": 0, "streaming": true, "attention": true, "extra": 42},
              {"id": 9, "title": "run the tests", "role": "worker", "depth": 1,
-              "streaming": false, "attention": false, "inRing": false}]
+              "streaming": false, "attention": false}]
         """.trimIndent()
 
         assertEquals(
@@ -36,10 +36,9 @@ class KeyModelsTest {
                     "/home/johan/Projects/key",
                     0,
                     true,
-                    false,
                     true
                 ),
-                Summary(9, "run the tests", "worker", null, 1, false, false, false)
+                Summary(9, "run the tests", "worker", null, 1, false, false)
             ),
             KeyJson.decodeFromString<List<Summary>>(frame)
         )

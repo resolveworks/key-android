@@ -15,8 +15,7 @@ class ConversationListLabelTest {
         cwd = "/home/johan/Projects/key",
         depth = 0,
         streaming = false,
-        attention = false,
-        inRing = false
+        attention = false
     )
 
     @Test
@@ -38,12 +37,7 @@ class ConversationListLabelTest {
     }
 
     @Test
-    fun attentionTakesPrecedenceOverStreamingAndDoesNotDependOnRingMembership() {
-        assertEquals(
-            ConversationListLabel("key", Streaming),
-            root.copy(streaming = true, inRing = true).listLabel()
-        )
-        assertEquals(ConversationListLabel("key", Idle), root.copy(inRing = true).listLabel())
+    fun attentionTakesPrecedenceOverStreaming() {
         assertEquals(
             ConversationListLabel("key", Attention),
             root.copy(attention = true).listLabel()

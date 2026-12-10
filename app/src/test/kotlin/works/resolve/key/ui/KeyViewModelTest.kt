@@ -122,7 +122,7 @@ class KeyViewModelTest {
     }
 
     @Test
-    fun `only an explicit acknowledgment posts and summaries decide the open chat's ring status`() {
+    fun `only an explicit acknowledgment posts and summaries update the ring`() {
         val requested = CountDownLatch(1)
         fun respondWith(frame: String) {
             reply = { path ->
@@ -142,24 +142,17 @@ class KeyViewModelTest {
                 }
             }
         }
-        respondWith(
-            summaries(
-                7,
-                3,
-                streaming = setOf(7L, 3L),
-                attention = setOf(3L),
-                inRing = setOf(7L, 3L)
-            )
-        )
+        respondWith(summaries(7, 3, streaming = setOf(7L, 3L), attention = setOf(3L)))
         val viewModel = connectedViewModel()
-        viewModel.await { it.ringCount == 2 }
-        viewModel.cycleAttention(forward = true)
-        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
+        viewModel.await { it.ringCount == 1 }
+        viewModel.open(7)
         assertNull(viewModel.uiState.value.acknowledgeableConversationId)
         viewModel.acknowledge(7)
         viewModel.cycleAttention(forward = true)
         viewModel.await { it.transcript?.frame != null && it.acknowledgeableConversationId == 3L }
         viewModel.editDraft("keep this draft")
+        viewModel.cycleAttention(forward = true)
+        assertEquals(3L, viewModel.uiState.value.transcript?.conversationId)
         assertTrue(requests.none { it.method == "POST" })
 
         viewModel.acknowledge(3)
@@ -168,18 +161,13 @@ class KeyViewModelTest {
         assertEquals("/api/conversations/3/ack", ack.path)
         assertEquals(0L, ack.bodySize)
 
-        // The host can clear the older result without removing a running chat from the ring.
-        respondWith(summaries(7, 3, streaming = setOf(7L, 3L), inRing = setOf(7L, 3L)))
-        val running = viewModel.await { it.acknowledgeableConversationId == null }
-        assertEquals(2, running.ringCount)
+        // Clearing attention removes even a running chat from the ring without closing it.
+        respondWith(summaries(7, 3, streaming = setOf(7L, 3L)))
+        val running = viewModel.await { it.ringCount == 0 }
+        assertNull(running.acknowledgeableConversationId)
         assertTrue(running.streaming(3))
         assertEquals(3L, running.transcript?.conversationId)
         assertEquals("keep this draft", running.transcript?.draft)
-
-        respondWith(summaries(7, 3, streaming = setOf(7L), inRing = setOf(7L)))
-        val settled = viewModel.await { it.ringCount == 1 }
-        assertEquals(3L, settled.transcript?.conversationId)
-        assertEquals("keep this draft", settled.transcript?.draft)
         assertEquals(1, requests.count { it.method == "POST" })
     }
 
@@ -187,7 +175,7 @@ class KeyViewModelTest {
     fun `a refused acknowledgment leaves the action available and is not replayed`() {
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3, attention = setOf(3L), inRing = setOf(3L)))
+                "/api/conversations" -> sse(summaries(3, attention = setOf(3L)))
 
                 "/api/conversations/3" -> transcriptSse(snapshot())
 
@@ -212,20 +200,19 @@ class KeyViewModelTest {
     }
 
     @Test
-    fun `cycling wraps in host list order using only inRing`() {
-        fun respondWith(vararg inRing: Long) {
+    fun `cycling wraps in host list order using only attention`() {
+        fun respondWith(vararg attention: Long) {
             reply = { path ->
                 when (path) {
-                    // Deliberately vary the flags independently to pin which one controls the ring.
                     "/api/conversations" -> sse(
                         summaries(
                             7,
                             9,
                             3,
                             5,
+                            8,
                             streaming = setOf(7L, 9L),
-                            attention = setOf(9L),
-                            inRing = inRing.toSet()
+                            attention = attention.toSet()
                         )
                     )
 
@@ -235,7 +222,7 @@ class KeyViewModelTest {
                 }
             }
         }
-        respondWith(7, 3, 5)
+        respondWith(9, 3, 8)
         val viewModel = connectedViewModel()
         viewModel.await { it.ringCount == 3 }
 
@@ -243,26 +230,26 @@ class KeyViewModelTest {
             viewModel.cycleAttention(forward)
             assertEquals(id, viewModel.uiState.value.transcript?.conversationId)
         }
-        step(forward = false, id = 5)
-        step(forward = true, id = 7)
+        step(forward = false, id = 8)
+        step(forward = true, id = 9)
         step(forward = true, id = 3)
-        step(forward = false, id = 7)
-        step(forward = false, id = 5)
+        step(forward = false, id = 9)
+        step(forward = false, id = 8)
 
-        respondWith(7, 3)
+        respondWith(9, 3)
         val updated = viewModel.await { it.ringCount == 2 }
-        assertEquals(5L, updated.transcript?.conversationId)
+        assertEquals(8L, updated.transcript?.conversationId)
         // From outside the ring, the next key still enters at the corresponding end.
-        step(forward = true, id = 7)
-        viewModel.open(9)
+        step(forward = true, id = 9)
+        viewModel.open(7)
         step(forward = false, id = 3)
     }
 
     @Test
-    fun `cycling includes one new chat draft and restores drafts without sending`() {
+    fun `cycling skips new chat composers without discarding drafts`() {
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(7, 3, inRing = setOf(7L, 3L)))
+                "/api/conversations" -> sse(summaries(7, 3, attention = setOf(7L, 3L)))
                 "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
                 "/api/conversations/3" -> transcriptSse(snapshot())
                 else -> missing()
@@ -272,55 +259,70 @@ class KeyViewModelTest {
         viewModel.await { it.ringCount == 2 }
         viewModel.newConversation()
         viewModel.chooseDirectory("~/Projects/key")
-        viewModel.editFreshDraft("start here")
-        viewModel.newConversation()
-        viewModel.chooseDirectory("~/Projects/other")
-        viewModel.editFreshDraft("a newer draft in another folder")
-        viewModel.newConversation()
-        viewModel.chooseDirectory("~/Projects/key") // Reopening makes this the current composer.
+        viewModel.cycleAttention(forward = false)
+        assertEquals(3L, viewModel.uiState.value.transcript?.conversationId)
 
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        viewModel.editFreshDraft("start here")
         viewModel.cycleAttention(forward = true)
         assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
         viewModel.editDraft("reply here")
         viewModel.cycleAttention(forward = false)
-        assertEquals("~/Projects/key", viewModel.uiState.value.fresh?.cwd)
-        assertEquals("start here", viewModel.uiState.value.fresh?.draft)
-        viewModel.cycleAttention(forward = false)
         assertEquals(3L, viewModel.uiState.value.transcript?.conversationId)
         viewModel.cycleAttention(forward = true)
-        assertEquals("start here", viewModel.uiState.value.fresh?.draft)
-        viewModel.cycleAttention(forward = true)
         assertEquals("reply here", viewModel.uiState.value.transcript?.draft)
+
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        assertEquals("start here", viewModel.uiState.value.fresh?.draft)
         assertTrue(requests.none { it.method == "POST" && it.path != "/api/complete" })
     }
 
     @Test
-    fun `cycle leaves blank drafts and pickers alone and can reach a lone drafted composer`() {
-        reply = { path -> if (path == "/api/conversations") sse(summaries(7)) else missing() }
+    fun `cycling does not navigate while settings or the directory picker are open`() {
+        reply = { path ->
+            if (path == "/api/conversations") {
+                sse(summaries(3, attention = setOf(3L)))
+            } else {
+                missing()
+            }
+        }
         val viewModel = connectedViewModel()
-        viewModel.await { it.summaries != null }
-        viewModel.newConversation()
-        viewModel.chooseDirectory("~/Projects/key")
-        viewModel.editFreshDraft("  ")
-        viewModel.open(7)
-        viewModel.cycleAttention(forward = true)
-        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
-
-        viewModel.newConversation()
-        viewModel.chooseDirectory("~/Projects/key")
-        viewModel.editFreshDraft("a real draft")
-        viewModel.open(7)
+        viewModel.await { it.ringCount == 1 }
         viewModel.openSettings()
         viewModel.cycleAttention(forward = true)
-        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
+        assertTrue(viewModel.uiState.value.hostSettings != null)
+        assertNull(viewModel.uiState.value.transcript)
+
         viewModel.dismissSettings()
         viewModel.newConversation()
         viewModel.cycleAttention(forward = true)
         assertTrue(viewModel.uiState.value.directoryPicker != null)
-        viewModel.goBack()
-        viewModel.cycleAttention(forward = false)
-        assertEquals("a real draft", viewModel.uiState.value.fresh?.draft)
         assertNull(viewModel.uiState.value.transcript)
+    }
+
+    @Test
+    fun `an empty ring stays empty even with an unsent draft`() {
+        reply = { path ->
+            if (path == "/api/conversations") {
+                sse(summaries(7, streaming = setOf(7L)))
+            } else {
+                missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.await { it.ringCount == 0 }
+        viewModel.newConversation()
+        viewModel.chooseDirectory("~/Projects/key")
+        viewModel.editFreshDraft("a real draft")
+        viewModel.cycleAttention(forward = true)
+        assertEquals("a real draft", viewModel.uiState.value.fresh?.draft)
+
+        viewModel.open(7)
+        viewModel.cycleAttention(forward = false)
+        assertEquals(7L, viewModel.uiState.value.transcript?.conversationId)
+        assertNull(viewModel.uiState.value.fresh)
     }
 
     @Test

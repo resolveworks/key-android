@@ -39,8 +39,10 @@ data class KeyUiState(
     val banner: Banner? = null
 ) {
 
-    /** Conversations the host includes in the ring, without Android's local draft slot. */
-    internal val ringCount: Int? get() = summaries?.count { it.inRing }
+    /** Conversations awaiting acknowledgment, in summaries list order. */
+    internal val attentionRing: List<Summary>? get() = summaries?.filter { it.attention }
+
+    internal val ringCount: Int? get() = attentionRing?.size
 
     /** The open conversation, only if the host says it has a result to acknowledge. */
     internal val acknowledgeableConversationId: Long?
@@ -160,9 +162,11 @@ class KeyViewModel(
         text: String,
         selection: FreshAgentSelection? = drafts[key]?.selection
     ) {
-        // Keep drafts in order of last use, including when a folder draft is reopened.
-        drafts.remove(key)
-        if (text.isNotEmpty() || selection != null) drafts[key] = Draft(text, selection)
+        if (text.isNotEmpty() || selection != null) {
+            drafts[key] = Draft(text, selection)
+        } else {
+            drafts.remove(key)
+        }
     }
 
     private fun spendDraft(key: DraftKey, text: String) {
@@ -239,43 +243,21 @@ class KeyViewModel(
         startTranscript()
     }
 
-    /** A drafted composer, then the host's ring members in list order. */
+    /** Cycle through conversations awaiting acknowledgment, entering at either end from outside. */
     internal fun cycleAttention(forward: Boolean) {
         val state = _uiState.value
         if (!state.canCycleAttention) return
-        val host = state.hostUrl?.trimEnd('/') ?: return
-        val fresh = state.fresh
-        val current = if (fresh != null) {
-            Destination.Folder(fresh.cwd)
-        } else {
-            state.transcript?.let { Destination.Conversation(it.conversationId) }
-        }
-        // Android can keep drafts in many folders. The last used nonblank folder draft
-        // stands in for the terminal's single new-chat composer.
-        val composer = drafts.entries.lastOrNull { (key, draft) ->
-            key.host == host && key.destination is Destination.Folder && draft.text.isNotBlank()
-        }?.key?.destination
-        val conversations = state.summaries.orEmpty().filter { it.inRing }
-            .map { Destination.Conversation(it.id) }
-        val ring = listOfNotNull(composer) + conversations
+        val ring = state.attentionRing ?: return
         if (ring.isEmpty()) return
-        val at = ring.indexOf(current)
+        val current = state.transcript?.conversationId
+        val at = ring.indexOfFirst { it.id == current }
         val next = if (at == -1) {
-            (if (forward) conversations.firstOrNull() else conversations.lastOrNull())
-                ?: composer ?: return
+            if (forward) ring.first() else ring.last()
         } else {
             val step = if (forward) 1 else -1
             ring[(at + step + ring.size) % ring.size]
         }
-        if (next == current) return
-        when (next) {
-            is Destination.Conversation -> open(next.id)
-
-            is Destination.Folder -> {
-                resetComposerNavigation()
-                openFreshComposer(next.path, DraftKey(host, next))
-            }
-        }
+        if (next.id != current) open(next.id)
     }
 
     /** Pop the last folder or screen; a change-folder picker sits above its composer. */
@@ -682,7 +664,6 @@ class KeyViewModel(
 
     private fun openFreshComposer(cwd: String, key: DraftKey) {
         val draft = drafts[key]
-        saveDraft(key, draft?.text.orEmpty())
         directoryTrail = emptyList()
         directoryJob?.cancel()
         stopChat()

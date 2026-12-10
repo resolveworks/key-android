@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -46,7 +45,6 @@ import works.resolve.key.net.Summary
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ConversationListScreen(
-    listState: LazyListState,
     hostUrl: String?,
     summaries: List<Summary>?,
     banner: Banner?,
@@ -94,7 +92,6 @@ internal fun ConversationListScreen(
 
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    state = listState,
                     // Let the last row scroll clear of the 56 dp FAB and its 16 dp offset.
                     contentPadding = PaddingValues(bottom = 72.dp)
                 ) {

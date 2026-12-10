@@ -14,7 +14,6 @@
     <string name="dismiss">Dismiss</string>
 
     <!-- One transcript -->
-    <string name="acknowledge_and_ring_count">Acknowledge · %1$d in ring</string>
     <string name="ring_count">%1$d in ring</string>
     <string name="new_conversation_here">New conversation here</string>
     <string name="model_and_thinking">Model &amp; thinking</string>
@@ -37,6 +36,7 @@
     <string name="edit_queued_messages">Edit queued messages</string>
     <string name="send">Send</string>
     <string name="stop">Stop</string>
+    <string name="acknowledge">Acknowledge</string>
 
     <!-- A fresh trajectory -->
     <string name="folder_filter">Filter folders or enter a path</string>

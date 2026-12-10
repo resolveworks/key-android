@@ -126,7 +126,6 @@ internal fun TranscriptScreen(
             contextTokens = frame?.contextTokens ?: 0,
             streaming = streaming,
             ringCount = ringCount,
-            onAcknowledge = onAcknowledge,
             pathClickLabel = if (fresh != null) {
                 R.string.change_directory
             } else {
@@ -148,6 +147,7 @@ internal fun TranscriptScreen(
             onSend = onSend,
             onDequeue = onDequeue,
             onAbort = onAbort,
+            onAcknowledge = onAcknowledge,
             readOnly = fresh?.sending == true
         )
     }
@@ -394,7 +394,6 @@ private fun TranscriptFooter(
     contextTokens: Long,
     streaming: Boolean,
     ringCount: Int?,
-    onAcknowledge: (() -> Unit)?,
     @StringRes pathClickLabel: Int,
     onPathClick: (() -> Unit)?,
     onAgentClick: (() -> Unit)?
@@ -438,24 +437,10 @@ private fun TranscriptFooter(
                 overflow = TextOverflow.Ellipsis
             )
             if (ringCount != null) {
-                val label = if (onAcknowledge != null) {
-                    R.string.acknowledge_and_ring_count
-                } else {
-                    R.string.ring_count
-                }
                 Text(
-                    text = stringResource(label, ringCount),
-                    modifier = if (onAcknowledge != null) {
-                        Modifier.clickable(role = Role.Button, onClick = onAcknowledge)
-                    } else {
-                        Modifier
-                    },
+                    text = stringResource(R.string.ring_count, ringCount),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (onAcknowledge != null) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -528,6 +513,7 @@ private fun Composer(
     onSend: () -> Unit,
     onDequeue: () -> Unit,
     onAbort: () -> Unit,
+    onAcknowledge: (() -> Unit)?,
     readOnly: Boolean = false
 ) {
     val hint = stringResource(R.string.composer_placeholder)
@@ -587,6 +573,13 @@ private fun Composer(
                         Icon(
                             painterResource(R.drawable.ic_stop),
                             contentDescription = stringResource(R.string.stop)
+                        )
+                    }
+                } else if (onAcknowledge != null) {
+                    IconButton(onClick = onAcknowledge) {
+                        Icon(
+                            painterResource(R.drawable.ic_check_circle),
+                            contentDescription = stringResource(R.string.acknowledge)
                         )
                     }
                 }

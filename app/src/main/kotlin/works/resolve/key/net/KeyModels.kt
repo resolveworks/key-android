@@ -27,27 +27,40 @@ internal data class Completion(val items: List<CompletionItem>)
 @Serializable
 internal data class CompletionItem(val value: String, val label: String)
 
-/** The host's main model and its startup metadata, before a conversation has an agent doc. */
-data class NewConversationDefaults(
+/** A model and its startup metadata, before a conversation has an agent doc. */
+data class ModelPreview(
     val model: KeyDocs.AgentModel,
     val contextWindow: Long? = null,
     val thinkingLevel: String? = null
 )
 
+data class AgentOptions(
+    val shortlist: List<KeyDocs.AgentModel>,
+    val catalog: Map<KeyDocs.AgentModel, CatalogModel>,
+    private val defaultModel: KeyDocs.AgentModel?
+) {
+    val defaultPreview: ModelPreview? get() = defaultModel?.let(::preview)
+
+    fun preview(model: KeyDocs.AgentModel): ModelPreview {
+        val details = catalog[model]
+        return ModelPreview(model, details?.contextWindow, details?.thinkingLevel)
+    }
+}
+
 @Serializable
 internal data class ModelCatalog(val selections: ModelSelections, val models: List<CatalogModel>) {
-
-    fun mainDefaults(): NewConversationDefaults? {
-        val model = selections.root?.defaultModel ?: return null
-        val details = models.firstOrNull { it.provider == model.provider && it.id == model.modelId }
-        return NewConversationDefaults(model, details?.contextWindow, details?.thinkingLevel)
+    fun options(role: ConversationRole): AgentOptions {
+        // The host filters the shortlist to usable models, in its saved order.
+        val selection = when (role) {
+            ConversationRole.ROOT -> selections.root
+            ConversationRole.WORKER, ConversationRole.RESEARCHER -> selections.subagent
+        }
+        return AgentOptions(
+            shortlist = selection?.scope.orEmpty(),
+            catalog = models.associateBy { KeyDocs.AgentModel(it.provider, it.id) },
+            defaultModel = selection?.defaultModel
+        )
     }
-
-    /** The host already filters the shortlist to usable models, in its saved order. */
-    fun scopedModels(role: ConversationRole): List<KeyDocs.AgentModel> = when (role) {
-        ConversationRole.ROOT -> selections.root
-        ConversationRole.WORKER, ConversationRole.RESEARCHER -> selections.subagent
-    }?.scope.orEmpty()
 }
 
 @Serializable
@@ -78,11 +91,14 @@ internal enum class ConversationRole {
 }
 
 @Serializable
-internal data class CatalogModel(
+data class CatalogModel(
     val provider: String,
     val id: String,
     val contextWindow: Long,
-    val thinkingLevel: String? = null
+    val thinkingLevel: String? = null,
+    val name: String? = null,
+    /** Null on hosts that do not advertise conversation-level thinking controls. */
+    val thinkingLevels: List<String>? = null
 )
 
 /** One line in the transcript picker: a context's conversation, and where it stands. */

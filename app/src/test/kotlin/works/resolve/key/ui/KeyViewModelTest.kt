@@ -37,7 +37,7 @@ import org.junit.rules.TemporaryFolder
 import works.resolve.key.data.SettingsRepository
 import works.resolve.key.net.KeyClient
 import works.resolve.key.net.KeyDocs
-import works.resolve.key.net.NewConversationDefaults
+import works.resolve.key.net.ModelPreview
 import works.resolve.key.snapshot
 import works.resolve.key.sse
 import works.resolve.key.summaries
@@ -66,13 +66,22 @@ class KeyViewModelTest {
     @Volatile
     private var reply: (String) -> MockResponse = { MockResponse().setResponseCode(404) }
 
+    @Volatile
+    private var createReply: () -> MockResponse = { missing() }
+
     @BeforeTest
     fun start() {
         Dispatchers.setMain(Dispatchers.Default)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 requests += request
-                return reply(request.path.orEmpty())
+                return if (request.isCreateConversation) {
+                    createReply()
+                } else {
+                    reply(
+                        request.path.orEmpty()
+                    )
+                }
             }
         }
         server.start()
@@ -474,23 +483,32 @@ class KeyViewModelTest {
     }
 
     @Test
-    fun `model selection uses the conversation shortlist and only the stream changes the footer`() {
+    fun `one picker changes the model and its thinking and only the stream updates the footer`() {
         val current = KeyDocs.AgentModel("faux", "flash")
         val next = KeyDocs.AgentModel("faux", "chat")
-        val publishChange = AtomicBoolean()
+        val publishModel = AtomicBoolean()
+        val publishThinking = AtomicBoolean()
         reply = { path ->
             when (path) {
                 "/api/conversations" -> sse(summaries(3))
 
-                "/api/conversations/3" -> if (publishChange.get()) {
-                    transcriptSse(
-                        snapshot(model = current),
-                        "delta" to
-                            """{"ops":[["s",["docs","pi.agent","model"],{"provider":"faux","modelId":"chat"}]]}"""
-                    )
-                } else {
-                    transcriptSse(snapshot(model = current))
-                }
+                "/api/conversations/3" -> transcriptSse(
+                    *buildList {
+                        add(snapshot(model = current, thinkingLevel = "high"))
+                        if (publishModel.get()) {
+                            add(
+                                "delta" to
+                                    """{"ops":[["s",["docs","pi.agent","model"],{"provider":"faux","modelId":"chat"}],["s",["docs","pi.agent","thinkingLevel"],"medium"]]}"""
+                            )
+                        }
+                        if (publishThinking.get()) {
+                            add(
+                                "delta" to
+                                    """{"ops":[["s",["docs","pi.agent","thinkingLevel"],"xhigh"]]}"""
+                            )
+                        }
+                    }.toTypedArray()
+                )
 
                 "/api/conversations/3/models" -> MockResponse().setBody(
                     """{"role":"worker","model":{"provider":"faux","modelId":"flash"}}"""
@@ -502,6 +520,8 @@ class KeyViewModelTest {
                     """{"model":{"provider":"faux","modelId":"chat"},"thinkingLevel":"medium"}"""
                 )
 
+                "/api/conversations/3/thinking" -> MockResponse().setResponseCode(202)
+
                 else -> missing()
             }
         }
@@ -510,22 +530,47 @@ class KeyViewModelTest {
         viewModel.await { it.transcript?.agent?.model == current }
         viewModel.editDraft("draft stays")
 
-        viewModel.openModelPicker()
-        val picker = viewModel.await { it.transcript?.modelPicker?.choices != null }
-            .transcript!!.modelPicker!!
-        assertEquals(listOf(next, current), picker.choices)
+        viewModel.openAgentPicker()
+        val picker = viewModel.await { it.agentPicker?.options != null }.agentPicker!!
+        assertEquals(listOf(next, current), picker.options?.shortlist)
+        assertEquals("Chat", picker.options?.catalog?.get(next)?.name)
+        assertEquals(listOf("off", "high"), picker.thinkingLevels(current))
         viewModel.selectModel(KeyDocs.AgentModel("faux", "plain"))
-        assertEquals(picker, viewModel.uiState.value.transcript?.modelPicker)
+        viewModel.selectModel(current)
+        viewModel.selectThinking("xhigh")
+        assertEquals(picker, viewModel.uiState.value.agentPicker)
+        assertTrue(requests.none { it.method == "POST" })
         viewModel.selectModel(next)
 
-        val switched = viewModel.await { it.transcript?.modelPicker == null }.transcript!!
+        val switched = viewModel.await { it.agentPicker?.saving == false }
         assertEquals(current, switched.agent?.model)
         val post = requests.single { it.method == "POST" }
         assertEquals("/api/conversations/3/model", post.path)
         assertEquals("""{"provider":"faux","modelId":"chat"}""", post.body.readUtf8())
-        publishChange.set(true)
-        val updated = viewModel.await { it.transcript?.agent?.model == next }
-        assertEquals("draft stays", updated.transcript?.draft)
+        publishModel.set(true)
+        val updated = viewModel.await {
+            it.transcript?.agent?.thinkingLevel == "medium"
+        }
+        assertEquals(next, updated.agent?.model)
+        assertEquals(listOf("medium", "xhigh"), updated.agentPicker?.thinkingLevels(next))
+
+        viewModel.selectThinking("xhigh")
+        val changed = viewModel.await { it.agentPicker?.saving == false }
+        assertEquals("medium", changed.agent?.thinkingLevel)
+        val thinkingPost = requests.single { it.path == "/api/conversations/3/thinking" }
+        assertEquals("POST", thinkingPost.method)
+        assertEquals(
+            """{"model":{"provider":"faux","modelId":"chat"},"level":"xhigh"}""",
+            thinkingPost.body.readUtf8()
+        )
+        publishThinking.set(true)
+        val final = viewModel.await { it.agent?.thinkingLevel == "xhigh" }
+        assertEquals("draft stays", final.transcript?.draft)
+        assertEquals(picker, final.agentPicker)
+        assertTrue(requests.none { it.path == "/api/thinking" })
+        viewModel.dismissAgentPicker()
+        assertEquals("draft stays", viewModel.uiState.value.transcript?.draft)
+        assertNull(viewModel.uiState.value.agentPicker)
     }
 
     @Test
@@ -551,17 +596,17 @@ class KeyViewModelTest {
         val viewModel = connectedViewModel()
         viewModel.open(3)
         viewModel.await { it.transcript?.agent?.model == current }
-        viewModel.openModelPicker()
-        viewModel.await { it.transcript?.modelPicker?.choices != null }
+        viewModel.openAgentPicker()
+        viewModel.await { it.agentPicker?.options != null }
         viewModel.selectModel(next)
 
-        val open = viewModel.await { it.transcript?.modelPicker?.error != null }.transcript!!
-        assertTrue("model is not available" in open.modelPicker!!.error!!)
-        assertEquals(listOf(next), open.modelPicker.choices)
-        assertFalse(open.modelPicker.switching)
+        val open = viewModel.await { it.agentPicker?.error != null }
+        assertTrue("model is not available" in open.agentPicker!!.error!!)
+        assertEquals(listOf(next), open.agentPicker.options?.shortlist)
+        assertFalse(open.agentPicker.saving)
         assertEquals(current, open.agent?.model)
         viewModel.goBack()
-        assertNull(viewModel.uiState.value.transcript!!.modelPicker)
+        assertNull(viewModel.uiState.value.agentPicker)
         assertEquals(1, requests.count { it.method == "POST" })
     }
 
@@ -592,17 +637,83 @@ class KeyViewModelTest {
         val viewModel = connectedViewModel()
         viewModel.open(3)
         viewModel.await { it.transcript?.agent?.model == current }
-        viewModel.openModelPicker()
+        viewModel.openAgentPicker()
         assertTrue(requested.await(5, TimeUnit.SECONDS))
 
         viewModel.open(7)
         viewModel.await { it.transcript?.frame?.view?.conversation?.id == 7L }
         runBlocking { delay(600) }
-        assertNull(viewModel.uiState.value.transcript!!.modelPicker)
+        assertNull(viewModel.uiState.value.agentPicker)
+    }
+
+    @Test
+    fun `the same picker stages the new chat model and thinking for the first message`() {
+        val cwd = "~/Projects/key"
+        val defaultModel = KeyDocs.AgentModel("faux", "flash")
+        val next = KeyDocs.AgentModel("faux", "plain")
+        createReply = ::createdConversation
+        reply = { path ->
+            when (path) {
+                "/api/conversations" -> sse(summaries(3))
+
+                "/api/models" -> modelCatalog()
+
+                "/api/conversations/42" -> transcriptSse(
+                    snapshot(conversationId = 42, cwd = cwd, model = next, thinkingLevel = "low")
+                )
+
+                else -> missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        viewModel.newConversation()
+        viewModel.chooseDirectory(cwd)
+        viewModel.editFreshDraft("first message")
+        assertTrue(viewModel.uiState.value.canPickAgent)
+
+        viewModel.openAgentPicker()
+        val opened = viewModel.await { it.agentPicker?.options != null }
+        assertEquals(defaultModel, opened.agent?.model)
+        assertEquals(listOf(next), opened.agentPicker?.options?.shortlist)
+        assertFalse(opened.canCycleAttention)
+        viewModel.selectThinking("off")
+        val pinned = viewModel.uiState.value.fresh?.selection
+        assertEquals(defaultModel, pinned?.preview?.model)
+        assertEquals("off", pinned?.thinkingLevel)
+
+        viewModel.selectModel(next)
+        val switched = viewModel.uiState.value
+        assertEquals(next, switched.agent?.model)
+        assertEquals(50000L, switched.fresh?.contextWindow)
+        assertNull(switched.fresh?.selection?.thinkingLevel)
+        viewModel.selectThinking("high")
+        assertEquals("off", viewModel.uiState.value.agent?.thinkingLevel)
+        viewModel.selectThinking("low")
+        assertEquals("low", viewModel.uiState.value.agent?.thinkingLevel)
+        assertTrue(requests.none { it.method == "POST" })
+
+        viewModel.goBack()
+        val draft = viewModel.uiState.value
+        assertNull(draft.agentPicker)
+        assertEquals("first message", draft.fresh?.draft)
+        assertEquals("low", draft.agent?.thinkingLevel)
+        viewModel.startNew()
+
+        val openedTranscript = viewModel.await { it.transcript?.frame != null }
+        assertNull(openedTranscript.fresh)
+        assertEquals(next, openedTranscript.agent?.model)
+        assertEquals("low", openedTranscript.agent?.thinkingLevel)
+        val create = requests.single { it.method == "POST" }
+        assertTrue(create.isCreateConversation)
+        assertEquals(
+            """{"prompt":"first message","cwd":"$cwd","model":{"provider":"faux","modelId":"plain"},"thinkingLevel":"low"}""",
+            create.body.readUtf8()
+        )
     }
 
     @Test
     fun `browsing filters just host folders and only Send creates a conversation`() {
+        createReply = ::createdConversation
         reply = { path ->
             when (path) {
                 "/api/complete" -> MockResponse().setBody(
@@ -624,8 +735,6 @@ class KeyViewModelTest {
                     }
                     """.trimIndent()
                 )
-
-                "/api/run" -> MockResponse().setResponseCode(202).setBody("""{"conversation":42}""")
 
                 "/api/conversations/42" -> transcriptSse(snapshot(conversationId = 42))
 
@@ -661,21 +770,21 @@ class KeyViewModelTest {
         assertNull(draft.transcript)
         assertEquals("fix the login bug", draft.fresh?.draft)
         assertEquals(
-            NewConversationDefaults(KeyDocs.AgentModel("faux", "flash"), 200000, "medium"),
+            ModelPreview(KeyDocs.AgentModel("faux", "flash"), 200000, "medium"),
             draft.fresh?.defaults
         )
         assertEquals("GET", requests.single { it.path == "/api/models" }.method)
-        assertTrue(requests.none { it.path == "/api/run" })
+        assertTrue(requests.none { it.isCreateConversation })
 
         viewModel.startNew()
         viewModel.startNew()
 
         val state = viewModel.await { it.transcript?.conversationId == 42L }
         assertNull(state.fresh)
-        val run = requests.single { it.path == "/api/run" }
+        val create = requests.single { it.isCreateConversation }
         assertEquals(
             """{"prompt":"fix the login bug","cwd":"~/Projects/key"}""",
-            run.body.readUtf8()
+            create.body.readUtf8()
         )
         assertTrue(requests.none { it.path == "/api/cwd" })
         viewModel.goBack()
@@ -688,12 +797,12 @@ class KeyViewModelTest {
 
     @Test
     fun `the transcript path opens a fresh composer there without the picker`() {
+        createReply = ::createdConversation
         val cwd = "/tmp/current project"
         reply = { path ->
             when (path) {
                 "/api/conversations" -> sse(summaries(3))
                 "/api/conversations/3" -> transcriptSse(snapshot(branch = "main", cwd = cwd))
-                "/api/run" -> MockResponse().setResponseCode(202).setBody("""{"conversation":42}""")
                 "/api/conversations/42" -> transcriptSse(snapshot(conversationId = 42, cwd = cwd))
                 else -> missing()
             }
@@ -710,7 +819,7 @@ class KeyViewModelTest {
         assertEquals(cwd, state.fresh?.cwd)
         assertEquals("", state.fresh?.draft)
         viewModel.editFreshDraft("first message")
-        assertTrue(requests.none { it.path == "/api/complete" || it.path == "/api/run" })
+        assertTrue(requests.none { it.path == "/api/complete" || it.isCreateConversation })
 
         viewModel.goBack()
         val restored = viewModel.await { it.transcript?.frame != null }
@@ -722,8 +831,8 @@ class KeyViewModelTest {
         assertEquals("first message", viewModel.uiState.value.fresh?.draft)
         viewModel.startNew()
         viewModel.await { it.transcript?.conversationId == 42L }
-        val run = requests.single { it.path == "/api/run" }
-        assertEquals("""{"prompt":"first message","cwd":"$cwd"}""", run.body.readUtf8())
+        val create = requests.single { it.isCreateConversation }
+        assertEquals("""{"prompt":"first message","cwd":"$cwd"}""", create.body.readUtf8())
     }
 
     @Test
@@ -771,7 +880,7 @@ class KeyViewModelTest {
         assertNull(list.fresh)
         assertNull(list.transcript)
         assertEquals(summaries, list.summaries)
-        assertTrue(requests.none { it.path == "/api/run" })
+        assertTrue(requests.none { it.isCreateConversation })
     }
 
     @Test
@@ -833,33 +942,43 @@ class KeyViewModelTest {
         viewModel.changeFreshDirectory()
         viewModel.chooseDirectory("/tmp/other")
         assertEquals("other draft", viewModel.uiState.value.fresh?.draft)
-        assertTrue(requests.none { it.path == "/api/run" })
+        assertTrue(requests.none { it.isCreateConversation })
     }
 
     @Test
-    fun `a rejected first send leaves the draft in the folder and lets it be moved`() {
+    fun `a rejected first send lets the draft and its agent choice move together`() {
+        createReply = { MockResponse().setResponseCode(500).setBody("not a directory") }
         reply = { path ->
             when (path) {
-                "/api/run" -> MockResponse().setResponseCode(500).setBody("not a directory")
                 "/api/conversations" -> sse(summaries(7))
+                "/api/models" -> modelCatalog()
                 else -> missing()
             }
         }
         val viewModel = connectedViewModel()
         viewModel.newConversation()
         viewModel.chooseDirectory("~/Projects/typo")
+        viewModel.openAgentPicker()
+        viewModel.await { it.agentPicker?.options != null }
+        viewModel.selectThinking("off")
+        val selected = viewModel.uiState.value.fresh?.selection
+        assertEquals("off", selected?.thinkingLevel)
+        viewModel.dismissAgentPicker()
         viewModel.editFreshDraft("my prompt")
         viewModel.startNew()
         val failed = viewModel.await { it.banner != null && it.fresh?.sending == false }
         assertTrue(failed.banner!!.message.contains("not a directory"))
         assertEquals("my prompt", failed.fresh?.draft)
+        assertEquals(selected, failed.fresh?.selection)
         viewModel.changeFreshDirectory()
         viewModel.chooseDirectory("~/Projects/key", moveDraft = true)
         assertEquals("my prompt", viewModel.uiState.value.fresh?.draft)
+        assertEquals(selected, viewModel.uiState.value.fresh?.selection)
         viewModel.changeFreshDirectory()
         viewModel.chooseDirectory("~/Projects/typo")
         assertEquals("", viewModel.uiState.value.fresh?.draft)
-        assertEquals(1, requests.count { it.path == "/api/run" })
+        assertNull(viewModel.uiState.value.fresh?.selection)
+        assertEquals(1, requests.count { it.isCreateConversation })
     }
 
     @Test
@@ -973,16 +1092,19 @@ class KeyViewModelTest {
     private fun modelCatalog(): MockResponse = MockResponse().setBody(
         """{
             "selections": {
-                "root": {"scope": [{"provider":"faux","modelId":"plain"}]},
+                "root": {
+                    "default": {"provider":"faux","modelId":"flash"},
+                    "scope": [{"provider":"faux","modelId":"plain"}]
+                },
                 "subagent": {"scope": [
                     {"provider":"faux","modelId":"chat"},
                     {"provider":"faux","modelId":"flash"}
                 ]}
             },
             "models": [
-                {"provider":"faux","id":"flash","contextWindow":100000},
-                {"provider":"faux","id":"chat","contextWindow":100000},
-                {"provider":"faux","id":"plain","contextWindow":100000}
+                {"provider":"faux","id":"flash","contextWindow":100000,"thinkingLevel":"high","thinkingLevels":["off","high"]},
+                {"provider":"faux","id":"chat","contextWindow":100000,"name":"Chat","thinkingLevels":["medium","xhigh"]},
+                {"provider":"faux","id":"plain","contextWindow":50000,"thinkingLevel":"off","thinkingLevels":["off","low"]}
             ]
         }
         """.trimIndent()
@@ -1016,6 +1138,15 @@ class KeyViewModelTest {
     }
 
     private fun client(baseUrl: String): KeyClient = KeyClient(baseUrl)
+
+    private val RecordedRequest.isCreateConversation: Boolean
+        get() = method == "POST" && path == "/api/conversations"
+
+    private fun createdConversation(): MockResponse = MockResponse().setResponseCode(201)
+        .setHeader("Location", "/api/conversations/42")
+        .setBody(
+            """{"conversation":42,"model":{"provider":"faux","modelId":"flash"},"thinkingLevel":"high"}"""
+        )
 
     private fun missing(): MockResponse =
         MockResponse().setResponseCode(404).setBody("no such conversation")

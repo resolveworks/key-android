@@ -35,7 +35,7 @@ fun KeyApp(viewModel: KeyViewModel) {
     val listState = key(state.hostUrl) { rememberLazyListState() }
 
     BackHandler(
-        enabled = state.hostSettings == null && transcript?.modelPicker == null &&
+        enabled = state.hostSettings == null && state.agentPicker == null &&
             (picker != null || fresh != null || transcript != null),
         onBack = viewModel::goBack
     )
@@ -66,6 +66,7 @@ fun KeyApp(viewModel: KeyViewModel) {
             TranscriptScreen(
                 transcript = transcript,
                 fresh = fresh,
+                agent = state.agent,
                 streaming = transcript?.let { state.streaming(it.conversationId) } == true,
                 attentionCount = state.attentionCount,
                 banner = state.banner,
@@ -88,16 +89,17 @@ fun KeyApp(viewModel: KeyViewModel) {
                 } else {
                     null
                 },
-                onPickModel = viewModel::openModelPicker
+                onPickAgent = (viewModel::openAgentPicker).takeIf { state.canPickAgent }
             )
         }
 
-        transcript?.modelPicker?.let { modelPicker ->
-            ModelPickerDialog(
-                state = modelPicker,
-                current = transcript.agent?.model,
-                onSelect = viewModel::selectModel,
-                onDismiss = viewModel::dismissModelPicker
+        state.agentPicker?.let { agentPicker ->
+            AgentPickerSheet(
+                state = agentPicker,
+                agent = state.agent,
+                onSelectModel = viewModel::selectModel,
+                onSelectThinking = viewModel::selectThinking,
+                onDismiss = viewModel::dismissAgentPicker
             )
         }
 

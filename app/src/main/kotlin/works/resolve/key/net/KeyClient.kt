@@ -45,19 +45,25 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
      * conversation it minted: the caller opens that transcript at once, before the summaries
      * stream has heard of it.
      */
-    suspend fun run(prompt: String, cwd: String): Long {
-        val answer = post("/api/run", KeyJson.encodeToString(RunRequest(prompt, cwd)))
-        return KeyJson.decodeFromString<RunReceipt>(answer).conversation
+    suspend fun createConversation(
+        prompt: String,
+        cwd: String,
+        model: KeyDocs.AgentModel? = null,
+        thinkingLevel: String? = null
+    ): Long {
+        val request = CreateConversationRequest(prompt, cwd, model, thinkingLevel)
+        val answer = post("/api/conversations", KeyJson.encodeToString(request))
+        return KeyJson.decodeFromString<CreatedConversation>(answer).conversation
     }
 
-    /** Read the model the host will use for a new conversation without creating one. */
-    internal suspend fun newConversationDefaults(): NewConversationDefaults? =
-        modelCatalog().mainDefaults()
-
-    /** Read the open conversation's role and its usable shortlist from the host. */
-    internal suspend fun scopedModels(conversationId: Long): List<KeyDocs.AgentModel> {
-        val role = get<ConversationModels>("/api/conversations/$conversationId/models").role
-        return modelCatalog().scopedModels(role)
+    /** A draft uses root options; an existing chat gets the shortlist for its host-assigned role. */
+    internal suspend fun agentOptions(conversationId: Long? = null): AgentOptions {
+        val role = if (conversationId == null) {
+            ConversationRole.ROOT
+        } else {
+            get<ConversationModels>("/api/conversations/$conversationId/models").role
+        }
+        return get<ModelCatalog>("/api/models").options(role)
     }
 
     /** Change only this conversation; the transcript stream publishes the new agent state. */
@@ -65,7 +71,16 @@ class KeyClient(baseUrl: String, private val http: OkHttpClient = OkHttpClient()
         post("/api/conversations/$conversationId/model", KeyJson.encodeToString(model))
     }
 
-    private suspend fun modelCatalog(): ModelCatalog = get("/api/models")
+    internal suspend fun changeThinking(
+        conversationId: Long,
+        model: KeyDocs.AgentModel,
+        level: String
+    ) {
+        post(
+            "/api/conversations/$conversationId/thinking",
+            KeyJson.encodeToString(ThinkingRequest(model, level))
+        )
+    }
 
     private suspend inline fun <reified T> get(path: String): T {
         val body = execute(Request.Builder().url("$base$path").build())
@@ -301,7 +316,12 @@ private suspend fun <T> Call.await(read: (Response) -> T): T =
     }
 
 @Serializable
-private data class RunRequest(val prompt: String, val cwd: String)
+private data class CreateConversationRequest(
+    val prompt: String,
+    val cwd: String,
+    val model: KeyDocs.AgentModel? = null,
+    val thinkingLevel: String? = null
+)
 
 @Serializable
 private data class MessageRequest(val prompt: String)
@@ -313,7 +333,10 @@ private data class DequeueReceipt(val messages: List<String>)
 private data class CompleteRequest(val cwd: String, val text: String, val force: Boolean)
 
 @Serializable
-private data class RunReceipt(val conversation: Long)
+private data class ThinkingRequest(val model: KeyDocs.AgentModel, val level: String)
+
+@Serializable
+private data class CreatedConversation(val conversation: Long)
 
 private const val RECONNECT_BASE_MS = 250L
 private const val RECONNECT_MAX_MS = 5_000L

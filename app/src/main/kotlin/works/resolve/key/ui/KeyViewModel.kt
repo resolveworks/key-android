@@ -11,11 +11,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import works.resolve.key.data.SettingsRepository
+import works.resolve.key.net.AgentOptions
 import works.resolve.key.net.Frame
 import works.resolve.key.net.KeyClient
 import works.resolve.key.net.KeyClientException
 import works.resolve.key.net.KeyDocs
-import works.resolve.key.net.NewConversationDefaults
+import works.resolve.key.net.ModelPreview
 import works.resolve.key.net.Summary
 
 /** Everything the app draws, immutable and moved only by the view model's intents. */
@@ -28,6 +29,8 @@ data class KeyUiState(
     val transcript: TranscriptState? = null,
     /** The local composer, not a conversation until its first message is sent. */
     val fresh: FreshComposerState? = null,
+    /** The shared model and thinking sheet for whichever chat is open. */
+    val agentPicker: AgentPickerState? = null,
     /** The host directory browser, absent while it is closed. */
     val directoryPicker: DirectoryPickerState? = null,
     /** The host settings dialog, absent while it is closed. */
@@ -39,10 +42,16 @@ data class KeyUiState(
     /** Chats the current host marks as needing attention. */
     val attentionCount: Int get() = summaries?.count { it.attention } ?: 0
 
+    internal val agent: KeyDocs.AgentDoc? get() = fresh?.agent ?: transcript?.agent
+
+    internal val canPickAgent: Boolean
+        get() = directoryPicker == null && hostSettings == null &&
+            (fresh?.sending == false || transcript?.agent?.model != null)
+
     /** Page keys belong to the list and chat screens, not their pickers or dialogs. */
     internal val canCycleAttention: Boolean
         get() = hostUrl != null && directoryPicker == null && hostSettings == null &&
-            transcript?.modelPicker == null
+            agentPicker == null
 
     /** Whether this conversation's own run is in flight, as the host's summaries say. */
     fun streaming(conversationId: Long): Boolean =
@@ -60,26 +69,40 @@ data class TranscriptState(
     val loadingHistory: Boolean = false,
     val draft: String = "",
     /** Only one send or dequeue for this draft can be in flight. */
-    val transferringDraft: Boolean = false,
-    val modelPicker: ModelPickerState? = null
+    val transferringDraft: Boolean = false
 ) {
     internal val agent: KeyDocs.AgentDoc? get() = frame?.view?.let(KeyDocs::agent)
 }
 
-/** The active chat's model picker. No choices yet means the initial read is pending or failed. */
-data class ModelPickerState(
-    val choices: List<KeyDocs.AgentModel>? = null,
-    val switching: Boolean = false,
+data class AgentPickerState(
+    val options: AgentOptions? = null,
+    val saving: Boolean = false,
     val error: String? = null
-)
+) {
+    fun thinkingLevels(model: KeyDocs.AgentModel?): List<String>? =
+        options?.catalog?.get(model)?.thinkingLevels
+}
 
 /** One local draft and the status of sending its first message. */
 data class FreshComposerState(
     val cwd: String,
     val draft: String = "",
     val sending: Boolean = false,
-    val defaults: NewConversationDefaults? = null
-)
+    val defaults: ModelPreview? = null,
+    val selection: FreshAgentSelection? = null
+) {
+    private val preview get() = selection?.preview ?: defaults
+    internal val contextWindow: Long? get() = preview?.contextWindow
+    internal val agent: KeyDocs.AgentDoc
+        get() = KeyDocs.AgentDoc(
+            cwd = cwd,
+            model = preview?.model,
+            thinkingLevel = selection?.thinkingLevel ?: preview?.thinkingLevel
+        )
+}
+
+/** An explicit model for the first prompt, with an optional override of its thinking default. */
+data class FreshAgentSelection(val preview: ModelPreview, val thinkingLevel: String?)
 
 /** The host settings dialog: its field, and why a URL was refused. */
 data class HostSettingsState(val url: String = "", val error: String? = null)
@@ -102,10 +125,10 @@ class KeyViewModel(
     private var summariesJob: Job? = null
     private var transcriptJob: Job? = null
     private var historyJob: Job? = null
-    private var modelPickerJob: Job? = null
+    private var agentPickerJob: Job? = null
     private var transcriptOwner: Any? = null
     private var directoryJob: Job? = null
-    private var newConversationDefaultsJob: Job? = null
+    private var modelPreviewJob: Job? = null
 
     // Earlier folders in the open picker, and where Back goes from an unsent composer.
     private var directoryTrail = emptyList<DirectoryPickerState>()
@@ -118,21 +141,26 @@ class KeyViewModel(
     }
 
     private data class DraftKey(val host: String, val destination: Destination)
+    private data class Draft(val text: String, val selection: FreshAgentSelection?)
 
-    private val drafts = mutableMapOf<DraftKey, String>()
+    private val drafts = mutableMapOf<DraftKey, Draft>()
     private val draftTransfers = mutableSetOf<DraftKey>()
 
     private fun draftKey(destination: Destination): DraftKey? =
         _uiState.value.hostUrl?.let { DraftKey(it.trimEnd('/'), destination) }
 
-    private fun saveDraft(key: DraftKey, text: String) {
+    private fun saveDraft(
+        key: DraftKey,
+        text: String,
+        selection: FreshAgentSelection? = drafts[key]?.selection
+    ) {
         // Keep drafts in order of last use, including when a folder draft is reopened.
         drafts.remove(key)
-        if (text.isNotEmpty()) drafts[key] = text
+        if (text.isNotEmpty() || selection != null) drafts[key] = Draft(text, selection)
     }
 
     private fun spendDraft(key: DraftKey, text: String) {
-        if (drafts[key] == text) drafts.remove(key)
+        if (drafts[key]?.text == text) drafts.remove(key)
     }
 
     init {
@@ -150,9 +178,8 @@ class KeyViewModel(
     /** Point the app at a host: a fresh summaries watch, and nothing left open from the old one. */
     private fun connect(hostUrl: String, next: KeyClient = clientFor(hostUrl)) {
         summariesJob?.cancel()
-        stopTranscript()
+        stopChat()
         resetComposerNavigation()
-        newConversationDefaultsJob?.cancel()
         client = next
         _uiState.update {
             it.copy(
@@ -160,6 +187,7 @@ class KeyViewModel(
                 summaries = null,
                 transcript = null,
                 fresh = null,
+                agentPicker = null,
                 directoryPicker = null,
                 banner = null
             )
@@ -186,18 +214,18 @@ class KeyViewModel(
     fun open(conversationId: Long) {
         if (client == null) return
         val key = draftKey(Destination.Conversation(conversationId)) ?: return
-        stopTranscript()
+        stopChat()
         resetComposerNavigation()
-        newConversationDefaultsJob?.cancel()
         transcriptOwner = Any()
         _uiState.update {
             it.copy(
                 transcript = TranscriptState(
                     conversationId,
-                    draft = drafts[key].orEmpty(),
+                    draft = drafts[key]?.text.orEmpty(),
                     transferringDraft = key in draftTransfers
                 ),
                 fresh = null,
+                agentPicker = null,
                 directoryPicker = null,
                 banner = null
             )
@@ -218,8 +246,8 @@ class KeyViewModel(
         }
         // Android can keep drafts in many folders. The last used nonblank folder draft
         // stands in for the terminal's single new-chat composer.
-        val composer = drafts.entries.lastOrNull { (key, text) ->
-            key.host == host && key.destination is Destination.Folder && text.isNotBlank()
+        val composer = drafts.entries.lastOrNull { (key, draft) ->
+            key.host == host && key.destination is Destination.Folder && draft.text.isNotBlank()
         }?.key?.destination
         val attention = state.summaries.orEmpty().filter { it.attention }
             .map { Destination.Conversation(it.id) }
@@ -247,24 +275,25 @@ class KeyViewModel(
     fun goBack() {
         val state = _uiState.value
         when {
+            state.agentPicker != null -> dismissAgentPicker()
             state.directoryPicker != null -> backFromDirectoryPicker()
             state.fresh != null -> closeFresh()
-            state.transcript?.modelPicker != null -> dismissModelPicker()
             state.transcript != null -> close()
         }
     }
 
     /** Back to the list: the transcript's watch and any page request end with it. */
     fun close() {
-        stopTranscript()
-        _uiState.update { it.copy(transcript = null, banner = null) }
+        stopChat()
+        _uiState.update { it.copy(transcript = null, agentPicker = null, banner = null) }
     }
 
-    private fun stopTranscript() {
+    private fun stopChat() {
         transcriptOwner = null
         transcriptJob?.cancel()
         historyJob?.cancel()
-        modelPickerJob?.cancel()
+        agentPickerJob?.cancel()
+        modelPreviewJob?.cancel()
     }
 
     /** Reopen the streams without discarding the transcript already read or the draft. */
@@ -331,7 +360,7 @@ class KeyViewModel(
             val messages = dequeue(open.conversationId).filter(String::isNotBlank)
             if (messages.isNotEmpty()) {
                 // The previews may have changed, and the user may have typed during the POST.
-                saveDraft(key, (messages + listOfNotNull(drafts[key])).joinToString("\n\n"))
+                saveDraft(key, (messages + listOfNotNull(drafts[key]?.text)).joinToString("\n\n"))
             }
         }
     }
@@ -363,7 +392,7 @@ class KeyViewModel(
                     ) {
                         state.copy(
                             transcript = open.copy(
-                                draft = drafts[key].orEmpty(),
+                                draft = drafts[key]?.text.orEmpty(),
                                 transferringDraft = false
                             ),
                             banner = failure?.let { Banner(it.message.orEmpty()) } ?: state.banner
@@ -376,55 +405,103 @@ class KeyViewModel(
         }
     }
 
-    /** Read the shortlist afresh each time the model label is tapped. */
-    fun openModelPicker() {
+    /** Both chats use the same picker; only the source of the shortlist differs. */
+    fun openAgentPicker() {
         val watching = client ?: return
-        val owner = transcriptOwner ?: return
-        val open = _uiState.value.transcript ?: return
-        if (open.agent?.model == null || open.modelPicker != null) return
-        updateTranscript(owner) { it.copy(modelPicker = ModelPickerState()) }
-        modelPickerJob = viewModelScope.launch {
+        val state = _uiState.value
+        if (!state.canPickAgent || state.agentPicker != null) return
+        val loading = AgentPickerState()
+        _uiState.update { it.copy(agentPicker = loading) }
+        agentPickerJob = viewModelScope.launch {
             val picker = try {
-                ModelPickerState(choices = watching.scopedModels(open.conversationId))
+                AgentPickerState(options = watching.agentOptions(state.transcript?.conversationId))
             } catch (error: KeyClientException) {
-                ModelPickerState(error = error.message.orEmpty())
+                AgentPickerState(error = error.message.orEmpty())
             }
             ensureActive()
-            updateTranscript(owner) { it.copy(modelPicker = picker) }
+            val options = picker.options
+            if (state.fresh != null && options != null) modelPreviewJob?.cancel()
+            _uiState.update {
+                if (it.agentPicker !== loading) return@update it
+                val fresh = if (options != null) {
+                    it.fresh?.copy(defaults = options.defaultPreview)
+                } else {
+                    it.fresh
+                }
+                it.copy(agentPicker = picker, fresh = fresh)
+            }
         }
     }
 
-    fun dismissModelPicker() {
-        val owner = transcriptOwner ?: return
-        val picker = _uiState.value.transcript?.modelPicker ?: return
-        if (picker.switching) return
-        modelPickerJob?.cancel()
-        updateTranscript(owner) { it.copy(modelPicker = null) }
+    fun dismissAgentPicker() {
+        val picker = _uiState.value.agentPicker ?: return
+        if (picker.saving) return
+        agentPickerJob?.cancel()
+        _uiState.update { it.copy(agentPicker = null) }
     }
 
     fun selectModel(model: KeyDocs.AgentModel) {
-        val watching = client ?: return
-        val owner = transcriptOwner ?: return
-        val open = _uiState.value.transcript ?: return
-        val picker = open.modelPicker ?: return
-        if (picker.switching || picker.choices?.contains(model) != true) return
-        if (model == open.agent?.model) {
-            dismissModelPicker()
+        val state = _uiState.value
+        if (state.agent?.model == model ||
+            state.agentPicker?.options?.shortlist?.contains(model) != true
+        ) {
             return
         }
-        updateTranscript(owner) {
-            it.copy(modelPicker = picker.copy(switching = true, error = null))
+        changeAgent(state, model)
+    }
+
+    fun selectThinking(level: String) {
+        val state = _uiState.value
+        val agent = state.agent ?: return
+        val model = agent.model ?: return
+        if (agent.thinkingLevel == level ||
+            state.agentPicker?.thinkingLevels(model)?.contains(level) != true
+        ) {
+            return
         }
-        modelPickerJob = viewModelScope.launch {
-            val failure = try {
-                watching.switchModel(open.conversationId, model)
+        changeAgent(state, model, level)
+    }
+
+    /** Stage a first-run choice locally, or apply it to a conversation that already exists. */
+    private fun changeAgent(state: KeyUiState, model: KeyDocs.AgentModel, level: String? = null) {
+        val picker = state.agentPicker ?: return
+        val options = picker.options ?: return
+        if (picker.saving || !state.canPickAgent) return
+        val fresh = state.fresh
+        if (fresh != null) {
+            val key = draftKey(Destination.Folder(fresh.cwd)) ?: return
+            // Pin the model when choosing a level even if it is currently the host default.
+            val selection = FreshAgentSelection(options.preview(model), level)
+            saveDraft(key, fresh.draft, selection)
+            _uiState.update { it.copy(fresh = it.fresh?.copy(selection = selection)) }
+            return
+        }
+        val id = state.transcript?.conversationId ?: return
+        val watching = client ?: return
+        val saving = picker.copy(saving = true, error = null)
+        _uiState.update { it.copy(agentPicker = saving) }
+        agentPickerJob = viewModelScope.launch {
+            val error = try {
+                if (level == null) {
+                    watching.switchModel(id, model)
+                } else {
+                    watching.changeThinking(id, model, level)
+                }
                 null
             } catch (error: KeyClientException) {
-                picker.copy(error = error.message.orEmpty())
+                error.message.orEmpty()
             }
             ensureActive()
-            // Keep the frame untouched: only the transcript stream sets the displayed model.
-            updateTranscript(owner) { it.copy(modelPicker = failure) }
+            // Only the transcript stream sets the displayed configuration.
+            _uiState.update {
+                if (it.agentPicker ===
+                    saving
+                ) {
+                    it.copy(agentPicker = picker.copy(error = error))
+                } else {
+                    it
+                }
+            }
         }
     }
 
@@ -469,7 +546,9 @@ class KeyViewModel(
 
     fun changeFreshDirectory() {
         val fresh = _uiState.value.fresh ?: return
-        if (!fresh.sending && _uiState.value.directoryPicker == null) {
+        if (!fresh.sending && _uiState.value.directoryPicker == null &&
+            _uiState.value.agentPicker == null
+        ) {
             completeDirectory(DirectoryPickerState(fresh.cwd))
         }
     }
@@ -566,14 +645,14 @@ class KeyViewModel(
         val key = draftKey(Destination.Folder(cwd)) ?: return
         val fresh = state.fresh
         if (moveDraft && fresh != null && fresh.cwd != cwd && fresh.draft.isNotEmpty()) {
-            if (drafts.containsKey(key) || key in draftTransfers) {
+            if (!drafts[key]?.text.isNullOrEmpty() || key in draftTransfers) {
                 _uiState.update {
                     it.copy(directoryPicker = it.directoryPicker?.copy(moveConflict = true))
                 }
                 return
             }
-            draftKey(Destination.Folder(fresh.cwd))?.let { drafts.remove(it) }
-            saveDraft(key, fresh.draft)
+            drafts.remove(key.copy(destination = Destination.Folder(fresh.cwd)))
+            saveDraft(key, fresh.draft, fresh.selection)
         }
         // Changing the folder updates the existing composer rather than stacking a second one.
         if (fresh == null) composerReturnTrail = directoryTrail + picker
@@ -581,33 +660,34 @@ class KeyViewModel(
     }
 
     private fun openFreshComposer(cwd: String, key: DraftKey) {
-        val draft = drafts[key].orEmpty()
-        saveDraft(key, draft)
+        val draft = drafts[key]
+        saveDraft(key, draft?.text.orEmpty())
         directoryTrail = emptyList()
         directoryJob?.cancel()
-        newConversationDefaultsJob?.cancel()
-        stopTranscript()
+        stopChat()
         _uiState.update {
             it.copy(
                 directoryPicker = null,
                 transcript = null,
+                agentPicker = null,
                 fresh = FreshComposerState(
                     cwd = cwd,
-                    draft = draft,
+                    draft = draft?.text.orEmpty(),
                     sending = key in draftTransfers,
-                    defaults = it.fresh?.defaults
+                    defaults = it.fresh?.defaults,
+                    selection = draft?.selection
                 ),
                 banner = null
             )
         }
-        loadNewConversationDefaults(cwd)
+        loadModelPreview(cwd)
     }
 
-    private fun loadNewConversationDefaults(cwd: String) {
+    private fun loadModelPreview(cwd: String) {
         val watching = client ?: return
-        newConversationDefaultsJob = viewModelScope.launch {
+        modelPreviewJob = viewModelScope.launch {
             val defaults = try {
-                watching.newConversationDefaults()
+                watching.agentOptions().defaultPreview
             } catch (_: KeyClientException) {
                 // A model preview is optional; the host still chooses its default on Send.
                 return@launch
@@ -630,7 +710,7 @@ class KeyViewModel(
             open(conversation)
             return
         }
-        newConversationDefaultsJob?.cancel()
+        stopChat()
         val picker = composerReturnTrail.lastOrNull()
         directoryTrail = composerReturnTrail.dropLast(1)
         composerReturnTrail = emptyList()
@@ -648,7 +728,9 @@ class KeyViewModel(
     /** The first send is the only request that creates a conversation. */
     fun startNew() {
         val watching = client ?: return
-        val fresh = _uiState.value.fresh ?: return
+        val state = _uiState.value
+        val fresh = state.fresh ?: return
+        if (state.agentPicker != null) return
         val key = draftKey(Destination.Folder(fresh.cwd)) ?: return
         val text = fresh.draft.trim()
         if (text.isEmpty() || !draftTransfers.add(key)) return
@@ -656,7 +738,13 @@ class KeyViewModel(
         viewModelScope.launch {
             var failure: KeyClientException? = null
             val conversation = try {
-                watching.run(text, fresh.cwd).also { spendDraft(key, fresh.draft) }
+                val selection = fresh.selection
+                watching.createConversation(
+                    prompt = text,
+                    cwd = fresh.cwd,
+                    model = selection?.preview?.model,
+                    thinkingLevel = selection?.thinkingLevel
+                ).also { spendDraft(key, fresh.draft) }
             } catch (error: KeyClientException) {
                 failure = error
                 null
@@ -670,7 +758,7 @@ class KeyViewModel(
                     val open = it.fresh
                     if (draftKey(key.destination) == key && open?.cwd == fresh.cwd) {
                         it.copy(
-                            fresh = open.copy(draft = drafts[key].orEmpty(), sending = false),
+                            fresh = open.copy(draft = drafts[key]?.text.orEmpty(), sending = false),
                             banner = failure?.let { error -> Banner(error.message.orEmpty()) }
                                 ?: it.banner
                         )

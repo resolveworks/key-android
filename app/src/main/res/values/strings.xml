@@ -20,7 +20,11 @@
         <item quantity="other">%1$d chats need attention</item>
     </plurals>
     <string name="new_conversation_here">New conversation here</string>
-    <string name="change_model">Change model</string>
+    <string name="model_and_thinking">Model &amp; thinking</string>
+    <string name="model_section">Model</string>
+    <string name="thinking_section">Thinking</string>
+    <string name="thinking_off">thinking off</string>
+    <string name="thinking_not_available">Thinking can’t be changed for this model on this host.</string>
     <string name="empty_model_shortlist">No models in this chat’s shortlist.</string>
     <string name="connecting_transcript">Connecting…</string>
     <string name="empty_transcript">No messages yet</string>

@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +77,7 @@ import works.resolve.key.net.KeyDocs
 internal fun TranscriptScreen(
     transcript: TranscriptState?,
     fresh: FreshComposerState?,
+    agent: KeyDocs.AgentDoc?,
     streaming: Boolean,
     attentionCount: Int,
     banner: Banner?,
@@ -90,7 +90,7 @@ internal fun TranscriptScreen(
     onDismissError: () -> Unit,
     onNewConversationHere: () -> Unit,
     onChangeDirectory: (() -> Unit)?,
-    onPickModel: () -> Unit
+    onPickAgent: (() -> Unit)?
 ) {
     val frame = transcript?.frame
     val queued = remember(frame) { frame?.view?.let(KeyDocs::queuedMessages).orEmpty() }
@@ -101,13 +101,6 @@ internal fun TranscriptScreen(
         } else {
             emptyList()
         }
-    }
-    val agent = transcript?.agent ?: fresh?.let {
-        KeyDocs.AgentDoc(
-            cwd = it.cwd,
-            model = it.defaults?.model,
-            thinkingLevel = it.defaults?.thinkingLevel
-        )
     }
 
     // safeDrawing already includes the IME; consume insets once for all transcript content.
@@ -129,7 +122,7 @@ internal fun TranscriptScreen(
         TranscriptFooter(
             agent = agent,
             branch = frame?.stats?.branch,
-            contextWindow = frame?.stats?.contextWindow ?: fresh?.defaults?.contextWindow ?: 0,
+            contextWindow = frame?.stats?.contextWindow ?: fresh?.contextWindow ?: 0,
             contextTokens = frame?.contextTokens ?: 0,
             streaming = streaming,
             attentionCount = attentionCount,
@@ -143,7 +136,7 @@ internal fun TranscriptScreen(
                 !agent?.cwd.isNullOrBlank() -> onNewConversationHere
                 else -> null
             },
-            onModelClick = onPickModel.takeIf { transcript != null && agent?.model != null }
+            onAgentClick = onPickAgent
         )
         Composer(
             draft = transcript?.draft ?: fresh?.draft.orEmpty(),
@@ -402,14 +395,22 @@ private fun TranscriptFooter(
     attentionCount: Int,
     @StringRes pathClickLabel: Int,
     onPathClick: (() -> Unit)?,
-    onModelClick: (() -> Unit)?
+    onAgentClick: (() -> Unit)?
 ) {
     val place = buildString {
         append(agent?.cwd ?: "—")
         branch?.let { append(" ($it)") }
     }
-    val model = agent?.model?.modelId.orEmpty()
-    val thinking = agent?.thinkingLevel?.let { " • $it" }.orEmpty()
+    val model = agent?.model?.modelId ?: if (onAgentClick != null) {
+        stringResource(R.string.model_and_thinking)
+    } else {
+        ""
+    }
+    val thinking = when (val level = agent?.thinkingLevel) {
+        null -> ""
+        "off" -> " • ${stringResource(R.string.thinking_off)}"
+        else -> " • $level"
+    }
     val placeModifier = if (onPathClick != null) {
         Modifier.clickable(
             role = Role.Button,
@@ -467,34 +468,36 @@ private fun TranscriptFooter(
             )
             Spacer(Modifier.width(8.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                val modelModifier = if (onModelClick != null) {
+                val modelModifier = if (onAgentClick != null) {
                     Modifier.defaultMinSize(minHeight = 32.dp).clickable(
                         role = Role.Button,
-                        onClickLabel = stringResource(R.string.change_model),
-                        onClick = onModelClick
+                        onClickLabel = stringResource(R.string.model_and_thinking),
+                        onClick = onAgentClick
                     )
                 } else {
                     Modifier
                 }
-                val modelColor = if (onModelClick != null) {
+                val modelColor = if (onAgentClick != null) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Row(modelModifier, verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "$model$thinking",
+                        text = model,
                         modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.labelSmall,
                         color = modelColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (onModelClick != null) {
-                        Icon(
-                            Icons.Default.ArrowDropDown,
-                            contentDescription = null,
-                            tint = modelColor
+                    if (thinking.isNotEmpty()) {
+                        Text(
+                            text = thinking,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = modelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

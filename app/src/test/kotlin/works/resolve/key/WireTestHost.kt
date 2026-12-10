@@ -84,7 +84,8 @@ internal fun snapshot(
     contextTokens: Long = 12000,
     branch: String? = null,
     cwd: String? = null,
-    model: KeyDocs.AgentModel? = null
+    model: KeyDocs.AgentModel? = null,
+    thinkingLevel: String? = null
 ): Pair<String, String> = "snapshot" to buildJsonObject {
     put(
         "view",
@@ -94,11 +95,12 @@ internal fun snapshot(
             put(
                 "docs",
                 buildJsonObject {
-                    if (cwd != null || model != null) {
+                    if (cwd != null || model != null || thinkingLevel != null) {
                         put(
                             "pi.agent",
                             buildJsonObject {
                                 cwd?.let { put("cwd", it) }
+                                thinkingLevel?.let { put("thinkingLevel", it) }
                                 model?.let {
                                     put(
                                         "model",

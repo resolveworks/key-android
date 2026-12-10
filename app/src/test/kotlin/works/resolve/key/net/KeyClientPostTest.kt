@@ -14,16 +14,22 @@ import works.resolve.key.WireTestHost
 class KeyClientPostTest : WireTestHost() {
 
     @Test
-    fun `run posts the prompt and answers the conversation it minted`() {
-        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"conversation": 12}"""))
+    fun `create posts the prompt and returns the id from the created response`() {
+        server.enqueue(
+            MockResponse().setResponseCode(201).setHeader("Location", "/api/conversations/12")
+                .setBody(
+                    """{"conversation":12,"model":{"provider":"faux","modelId":"flash"},"thinkingLevel":"high"}"""
+                )
+        )
 
-        val conversation =
-            runBlocking { client.run("fix the login bug", "/home/johan/Projects/key") }
+        val conversation = runBlocking {
+            client.createConversation("fix the login bug", "/home/johan/Projects/key")
+        }
 
         assertEquals(12L, conversation)
         val request = server.takeRequest(2, TimeUnit.SECONDS)!!
         assertEquals("POST", request.method)
-        assertEquals("/api/run", request.path)
+        assertEquals("/api/conversations", request.path)
         assertEquals(
             """{"prompt":"fix the login bug","cwd":"/home/johan/Projects/key"}""",
             request.body.readUtf8()
@@ -104,7 +110,7 @@ class KeyClientPostTest : WireTestHost() {
         server.enqueue(MockResponse().setResponseCode(500).setBody("task queue exploded"))
 
         val error = assertFailsWith<KeyClientException> {
-            runBlocking { client.run("prompt", "/tmp") }
+            runBlocking { client.createConversation("prompt", "/tmp") }
         }
 
         assertTrue("500" in error.message!!)

@@ -47,7 +47,8 @@ class KeyModelsTest {
               "models": [{"provider": "faux", "id": "flash", "contextWindow": 100000}]
             }
         """.trimIndent()
-        assertNull(KeyJson.decodeFromString<ModelCatalog>(catalog).mainDefaults())
+        val options = KeyJson.decodeFromString<ModelCatalog>(catalog).options(ConversationRole.ROOT)
+        assertNull(options.defaultPreview)
     }
 
     @Test

@@ -46,17 +46,18 @@ private fun sseResponse(body: String): MockResponse = MockResponse()
     .setHeader("Content-Type", "text/event-stream")
     .setBody(body)
 
-internal fun summaries(vararg ids: Long): String = ids.joinToString(",", "[", "]") { id ->
-    buildJsonObject {
-        put("id", id)
-        put("title", "title $id")
-        put("role", "root")
-        put("cwd", "/home/johan/Projects/key")
-        put("depth", 0)
-        put("streaming", false)
-        put("attention", false)
-    }.toString()
-}
+internal fun summaries(vararg ids: Long, attention: Set<Long> = emptySet()): String =
+    ids.joinToString(",", "[", "]") { id ->
+        buildJsonObject {
+            put("id", id)
+            put("title", "title $id")
+            put("role", "root")
+            put("cwd", "/home/johan/Projects/key")
+            put("depth", 0)
+            put("streaming", false)
+            put("attention", id in attention)
+        }.toString()
+    }
 
 internal fun userEntry(id: Long, text: String, conversationId: Long = 3): JsonObject =
     buildJsonObject {

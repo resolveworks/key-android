@@ -67,6 +67,7 @@ fun KeyApp(viewModel: KeyViewModel) {
                 transcript = transcript,
                 fresh = fresh,
                 streaming = transcript?.let { state.streaming(it.conversationId) } == true,
+                attentionCount = state.attentionCount,
                 banner = state.banner,
                 onLoadHistory = viewModel::loadHistory,
                 onDraftChange = if (fresh !=

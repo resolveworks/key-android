@@ -112,6 +112,25 @@ class KeyViewModelTest {
     }
 
     @Test
+    fun `attention count follows the host's newest summaries`() {
+        reply = { path ->
+            if (path == "/api/conversations") {
+                sse(summaries(3, 5, 7, attention = setOf(3L, 7L)))
+            } else {
+                missing()
+            }
+        }
+        val viewModel = connectedViewModel()
+        val flagged = viewModel.await { it.summaries != null }
+        assertEquals(2, flagged.attentionCount)
+
+        // The mock stream ends after its frame. On reconnect the host has cleared both flags.
+        reply = { path -> if (path == "/api/conversations") sse(summaries(3, 5, 7)) else missing() }
+        val cleared = viewModel.await { state -> state.summaries?.none { it.attention } == true }
+        assertEquals(0, cleared.attentionCount)
+    }
+
+    @Test
     fun `a host is asked for until one is saved`() {
         val viewModel = newViewModel()
 

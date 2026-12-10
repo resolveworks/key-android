@@ -36,6 +36,9 @@ data class KeyUiState(
     val banner: Banner? = null
 ) {
 
+    /** Chats the current host marks as needing attention. */
+    val attentionCount: Int get() = summaries?.count { it.attention } ?: 0
+
     /** Whether this conversation's own run is in flight, as the host's summaries say. */
     fun streaming(conversationId: Long): Boolean =
         summaries?.any { it.id == conversationId && it.streaming } == true

@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -78,6 +79,7 @@ internal fun TranscriptScreen(
     transcript: TranscriptState?,
     fresh: FreshComposerState?,
     streaming: Boolean,
+    attentionCount: Int,
     banner: Banner?,
     onLoadHistory: (LongRange) -> Unit,
     onDraftChange: (String) -> Unit,
@@ -130,6 +132,7 @@ internal fun TranscriptScreen(
             contextWindow = frame?.stats?.contextWindow ?: fresh?.defaults?.contextWindow ?: 0,
             contextTokens = frame?.contextTokens ?: 0,
             streaming = streaming,
+            attentionCount = attentionCount,
             pathClickLabel = if (fresh != null) {
                 R.string.change_directory
             } else {
@@ -396,6 +399,7 @@ private fun TranscriptFooter(
     contextWindow: Long,
     contextTokens: Long,
     streaming: Boolean,
+    attentionCount: Int,
     @StringRes pathClickLabel: Int,
     onPathClick: (() -> Unit)?,
     onModelClick: (() -> Unit)?
@@ -407,7 +411,7 @@ private fun TranscriptFooter(
     val model = agent?.model?.modelId.orEmpty()
     val thinking = agent?.thinkingLevel?.let { " • $it" }.orEmpty()
     val placeModifier = if (onPathClick != null) {
-        Modifier.fillMaxWidth().clickable(
+        Modifier.clickable(
             role = Role.Button,
             onClickLabel = stringResource(pathClickLabel),
             onClick = onPathClick
@@ -417,14 +421,34 @@ private fun TranscriptFooter(
     }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Text(
-            text = place,
-            modifier = placeModifier,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = place,
+                modifier = Modifier.weight(1f).then(placeModifier),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (attentionCount > 0) {
+                val description = pluralStringResource(
+                    R.plurals.chats_needing_attention,
+                    attentionCount,
+                    attentionCount
+                )
+                Text(
+                    text = stringResource(R.string.attention_count, attentionCount),
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = description },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorResource(R.color.conversation_attention),
+                    maxLines = 1
+                )
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = if (streaming) "●" else "○",

@@ -14,8 +14,8 @@ android {
         applicationId = "works.resolve.key"
         minSdk = 33
         targetSdk = 37
-        versionCode = 7
-        versionName = "0.4.3"
+        versionCode = 8
+        versionName = "0.5.0"
     }
 
     // CI supplies release signing credentials; local builds can remain unsigned.

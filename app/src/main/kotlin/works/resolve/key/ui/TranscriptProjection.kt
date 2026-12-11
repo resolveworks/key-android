@@ -193,7 +193,7 @@ private fun blocksOf(
             }
 
             is WireContent.ToolCallBlock -> if (block.id !in calls.answered) {
-                add(runningCall(block.name, detail(block.arguments), calls.live[block.id]))
+                add(runningCall(block.name, block.labelDetail(), calls.live[block.id]))
             }
 
             is WireContent.ImageBlock -> Unit
@@ -240,7 +240,7 @@ private fun callIndex(entries: Collection<EntryRecord>, tools: List<KeyDocs.Live
         when (message) {
             is WireMessage.Assistant ->
                 message.content.filterIsInstance<WireContent.ToolCallBlock>()
-                    .forEach { details[it.id] = detail(it.arguments) }
+                    .forEach { details[it.id] = it.labelDetail() }
 
             is WireMessage.ToolResult -> answered += message.toolCallId
 
@@ -250,19 +250,25 @@ private fun callIndex(entries: Collection<EntryRecord>, tools: List<KeyDocs.Live
     return Calls(details, answered, tools.associateBy { it.callId })
 }
 
-/** The argument a call is best named by: its command, its path, its pattern, else its first string. */
-private fun detail(arguments: JsonElement): String? {
+/** Use known label fields only; argument order and unrelated values don't name the call. */
+private fun WireContent.ToolCallBlock.labelDetail(): String? {
     val fields = arguments as? JsonObject ?: return null
-    val named = NAMING_ARGUMENTS.firstNotNullOfOrNull { fields.string(it) }
-    val first = named ?: fields.values
-        .filterIsInstance<JsonPrimitive>()
-        .firstOrNull { it.isString && it.content.isNotEmpty() }
-        ?.content
-    return first?.replace(WHITESPACE, " ")?.trim()?.takeIf(String::isNotEmpty)
+    return when (name) {
+        "delegate" -> listOfNotNull(fields.label("role"), fields.label("description"))
+            .joinToString(": ").takeIf(String::isNotEmpty)
+
+        "start_conversation" -> fields.label("cwd")
+
+        else -> NAMING_ARGUMENTS.firstNotNullOfOrNull { fields.label(it) }
+    }
 }
 
-private fun JsonObject.string(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(String::isNotEmpty)
+private fun JsonObject.label(key: String): String? = (this[key] as? JsonPrimitive)
+    ?.takeIf { it.isString }
+    ?.content
+    ?.replace(WHITESPACE, " ")
+    ?.trim()
+    ?.takeIf(String::isNotEmpty)
 
 private fun key(entryId: Long, index: Int): String = "$entryId:$index"
 

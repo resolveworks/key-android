@@ -211,8 +211,85 @@ class TranscriptProjectionTest {
     }
 
     @Test
+    fun `a completed delegate shows the role before the assignment description`() {
+        val rows = projectTranscript(
+            frame(
+                listOf(
+                    assistant(2, delegateCall(description = "Fix reconnects", role = "worker")),
+                    result(3, "call_1", "delegate", "Worker reconnects finished.")
+                )
+            )
+        )
+
+        assertEquals(
+            listOf(
+                TranscriptRow.ToolResult("3:0", "delegate", "worker: Fix reconnects", false)
+            ),
+            rows
+        )
+    }
+
+    @Test
+    fun `tool labels fall back to named fields but never arbitrary arguments`() {
+        val calls = listOf(
+            delegateCall(" \n "),
+            WireContent.ToolCallBlock(
+                "call_2",
+                "start_conversation",
+                buildJsonObject {
+                    put("prompt", "Review the logs")
+                    put("cwd", "/project")
+                }
+            ),
+            WireContent.ToolCallBlock(
+                "call_3",
+                "bash",
+                buildJsonObject {
+                    put("path", "/project")
+                    put("command", "git status")
+                }
+            ),
+            WireContent.ToolCallBlock(
+                "call_4",
+                "custom_tool",
+                buildJsonObject {
+                    put("input", "Not a label")
+                }
+            ),
+            WireContent.ToolCallBlock(
+                "call_5",
+                "delegate",
+                buildJsonObject {
+                    put("prompt", "Not a label either")
+                }
+            ),
+            WireContent.ToolCallBlock(
+                "call_6",
+                "delegate",
+                buildJsonObject { put("description", "Review reconnects") }
+            )
+        )
+        val row = projectTranscript(frame(listOf(assistant(2, *calls.toTypedArray())))).single()
+
+        assertEquals(
+            TranscriptRow.Assistant(
+                "2:0",
+                listOf(
+                    AssistantBlock.RunningCall("delegate", "researcher"),
+                    AssistantBlock.RunningCall("start_conversation", "/project"),
+                    AssistantBlock.RunningCall("bash", "git status"),
+                    AssistantBlock.RunningCall("custom_tool", null),
+                    AssistantBlock.RunningCall("delegate", null),
+                    AssistantBlock.RunningCall("delegate", "Review reconnects")
+                )
+            ),
+            row
+        )
+    }
+
+    @Test
     fun `a live delegate links only after its matching slot reports a conversation`() {
-        val entries = listOf(assistant(2, call("call_1", "delegate", "/project")))
+        val entries = listOf(assistant(2, delegateCall()))
         fun project(entries: List<EntryRecord>, details: JsonElement? = null) = projectTranscript(
             frame(
                 entries,
@@ -236,7 +313,7 @@ class TranscriptProjectionTest {
             )
         ).single() as TranscriptRow.Assistant
 
-        val running = AssistantBlock.RunningCall("delegate", "/project")
+        val running = AssistantBlock.RunningCall("delegate", "researcher: Investigate reconnects")
         val details = target(JsonPrimitive(72))
         assertEquals(listOf(running), project(entries).blocks)
         assertEquals(
@@ -451,6 +528,20 @@ class TranscriptProjectionTest {
 
     private fun call(id: String, name: String, path: String): WireContent =
         WireContent.ToolCallBlock(id, name, buildJsonObject { put("path", path) })
+
+    private fun delegateCall(
+        description: String = "  Investigate\n reconnects  ",
+        role: String = "researcher"
+    ): WireContent = WireContent.ToolCallBlock(
+        "call_1",
+        "delegate",
+        buildJsonObject {
+            put("role", role)
+            put("name", "reconnects")
+            put("description", description)
+            put("prompt", "Read the client and report findings.")
+        }
+    )
 
     private fun frame(
         entries: List<EntryRecord>,

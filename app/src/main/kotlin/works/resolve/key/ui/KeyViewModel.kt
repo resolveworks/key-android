@@ -56,7 +56,7 @@ data class KeyUiState(
         get() = directoryPicker == null && hostSettings == null &&
             (fresh?.sending == false || transcript?.agent?.model != null)
 
-    /** Page keys belong to the list and chat screens, not their pickers or dialogs. */
+    /** Conversation cycling is inactive in pickers and dialogs. */
     internal val canCycleAttention: Boolean
         get() = hostUrl != null && directoryPicker == null && hostSettings == null &&
             agentPicker == null

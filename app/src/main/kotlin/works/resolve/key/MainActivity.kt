@@ -21,14 +21,11 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val forward = when (event.keyCode) {
-            KeyEvent.KEYCODE_PAGE_DOWN -> true
-            KeyEvent.KEYCODE_PAGE_UP -> false
+            KeyEvent.KEYCODE_VOLUME_DOWN -> true
+            KeyEvent.KEYCODE_VOLUME_UP -> false
             else -> return super.dispatchKeyEvent(event)
         }
-        if (!event.hasNoModifiers() || !viewModel.uiState.value.canCycleAttention) {
-            return super.dispatchKeyEvent(event)
-        }
-        // Handle before the focused composer or list can scroll. One step per physical press.
+        // Consume both volume keys, but cycle only once per physical press.
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             viewModel.cycleAttention(forward)
         }

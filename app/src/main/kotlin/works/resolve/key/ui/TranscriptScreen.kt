@@ -98,12 +98,9 @@ internal fun TranscriptScreen(
     val frame = transcript?.frame
     val queued = remember(frame) { frame?.view?.let(KeyDocs::queuedMessages).orEmpty() }
     val history = transcript?.history
-    val rows = remember(frame, history) {
-        if (frame != null && history != null) {
-            projectTranscript(frame, history).asReversed()
-        } else {
-            emptyList()
-        }
+    val projector = remember(history) { history?.let(::TranscriptProjector) }
+    val rows = remember(frame, projector) {
+        if (frame != null) projector?.project(KeyDocs.live(frame.view)) else null
     }
 
     // safeDrawing already includes the IME; consume insets once for all transcript content.
@@ -111,7 +108,8 @@ internal fun TranscriptScreen(
         banner?.let { ErrorBanner(it, onRetry, onDismissError) }
         key(transcript?.conversationId) {
             TranscriptList(
-                rows = rows,
+                settled = rows?.settled.orEmpty(),
+                live = rows?.live.orEmpty(),
                 emptyMessage = if (frame != null || fresh != null) {
                     R.string.empty_transcript
                 } else {
@@ -159,7 +157,8 @@ internal fun TranscriptScreen(
 
 @Composable
 private fun TranscriptList(
-    rows: List<TranscriptRow>, // Newest first for the reversed layout.
+    settled: List<TranscriptRow>,
+    live: List<TranscriptRow>,
     @StringRes emptyMessage: Int,
     loadingHistory: Boolean,
     onOpenToolConversation: (Long) -> Unit,
@@ -168,7 +167,7 @@ private fun TranscriptList(
 ) {
     val listState = rememberLazyListState()
     val markdown = remember { TranscriptMarkdownParser() }
-    val newestKey = rows.firstOrNull()?.key
+    val newestKey = (live.lastOrNull() ?: settled.lastOrNull())?.key
 
     // In reverse layout, (0, 0) anchors the bottom edge even for an oversized/growing row.
     // When the newest key changes, Compose would follow the old first visible key instead.
@@ -182,7 +181,7 @@ private fun TranscriptList(
         }
     }
 
-    if (rows.isEmpty()) {
+    if (newestKey == null) {
         // Not a lazy item: don't replace the saved scroll anchor while connecting.
         Box(modifier.padding(16.dp), contentAlignment = Alignment.BottomStart) {
             Text(
@@ -199,14 +198,17 @@ private fun TranscriptList(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)
         ) {
-            items(rows, key = { it.key }) { row ->
-                TranscriptRowView(
-                    row,
-                    markdown,
-                    loadingHistory,
-                    onOpenToolConversation,
-                    onLoadHistory
-                )
+            // Newest first, without copying settled rows on each change to the live tail.
+            for (group in listOf(live, settled)) {
+                items(group.asReversed(), key = { it.key }) { row ->
+                    TranscriptRowView(
+                        row,
+                        markdown,
+                        loadingHistory,
+                        onOpenToolConversation,
+                        onLoadHistory
+                    )
+                }
             }
         }
     }

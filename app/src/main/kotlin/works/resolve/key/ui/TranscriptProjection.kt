@@ -11,7 +11,7 @@ import works.resolve.key.net.WireContent
 import works.resolve.key.net.WireMessage
 import works.resolve.key.net.contentText
 
-/** One row of the transcript, projected from a frame and from nothing else. */
+/** One row of the settled history or the current live tail. */
 sealed interface TranscriptRow {
 
     /** Stable identity: entries never repeat within one view. */
@@ -72,13 +72,30 @@ sealed interface AssistantBlock {
     data object Working : AssistantBlock
 }
 
-/** Draw the settled history in ID order, then the live state from the current frame. */
-fun projectTranscript(frame: Frame, history: TranscriptHistory? = null): List<TranscriptRow> =
-    buildList {
-        val entries = history?.entries?.values ?: frame.view.entries
-        val live = KeyDocs.live(frame.view)
-        val calls = callIndex(entries, live?.tools.orEmpty())
-        val gaps = history?.gaps.orEmpty()
+/** Both groups are oldest first. The lazy list can reverse each without copying the history. */
+internal class TranscriptRows(val settled: List<TranscriptRow>, val live: List<TranscriptRow>)
+
+/** One history revision. A result or a gap fill can change the rendering of earlier entries. */
+internal class TranscriptProjector(
+    private val entries: Collection<EntryRecord>,
+    private val gaps: List<LongRange>
+) {
+    constructor(history: TranscriptHistory) : this(history.entries.values, history.gaps)
+
+    private val index = callIndex(entries)
+    private var cached: Settled? = null
+
+    private class Settled(val calls: Calls, val rows: List<TranscriptRow>)
+
+    fun project(live: KeyDocs.LiveDoc?): TranscriptRows {
+        val calls = index.withSlots(live?.tools.orEmpty())
+        val settled = cached?.takeIf { it.calls.live == calls.live }
+            ?: Settled(calls, settledRows(calls)).also { cached = it }
+        // Use the current slot order for unanchored tools even if the maps compare equal.
+        return TranscriptRows(settled.rows, liveRows(live?.generation?.message, calls))
+    }
+
+    private fun settledRows(calls: Calls): List<TranscriptRow> = buildList {
         var next = 0
         for (entry in entries) {
             while (next < gaps.size && gaps[next].last < entry.id) {
@@ -87,20 +104,32 @@ fun projectTranscript(frame: Frame, history: TranscriptHistory? = null): List<Tr
             addAll(entryRows(entry, calls))
         }
         while (next < gaps.size) add(TranscriptRow.HistoryGap(gaps[next++]))
-        val draft = live?.generation?.message
+    }
+}
+
+/** One-shot projection in transcript order, without retaining a projector between frames. */
+fun projectTranscript(frame: Frame, history: TranscriptHistory? = null): List<TranscriptRow> {
+    val projector =
+        TranscriptProjector(history?.entries?.values ?: frame.view.entries, history?.gaps.orEmpty())
+    val rows = projector.project(KeyDocs.live(frame.view))
+    return rows.settled + rows.live
+}
+
+private fun liveRows(draft: KeyDocs.PartialAssistant?, calls: Calls): List<TranscriptRow> =
+    buildList {
         if (draft != null) {
             val blocks = blocksOf(draft.content, null, draft.errorMessage, calls, live = true)
             add(TranscriptRow.Assistant(LIVE_KEY, blocks, live = true))
         }
+        if (calls.live.isEmpty()) return@buildList
         // The slot can outlive the window that contained its assistant message.
         val draftCalls = draft?.content.orEmpty().filterIsInstance<WireContent.ToolCallBlock>()
             .map { it.id }
-        val unanchored = calls.live.values.filter {
-            it.callId !in calls.details && it.callId !in calls.answered && it.callId !in draftCalls
+        val unanchored = calls.live.filterKeys {
+            it !in calls.details && it !in calls.answered && it !in draftCalls
         }
         if (unanchored.isNotEmpty()) {
-            val blocks = unanchored.map { runningCall(it.name, null, it) }
-            add(TranscriptRow.Assistant("live-tools", blocks, live = true))
+            add(TranscriptRow.Assistant("live-tools", unanchored.values.toList(), live = true))
         }
     }
 
@@ -193,7 +222,9 @@ private fun blocksOf(
             }
 
             is WireContent.ToolCallBlock -> if (block.id !in calls.answered) {
-                add(runningCall(block.name, block.labelDetail(), calls.live[block.id]))
+                val slot = calls.live[block.id]
+                val detail = block.labelDetail()
+                add(slot?.copy(detail = detail) ?: AssistantBlock.RunningCall(block.name, detail))
             }
 
             is WireContent.ImageBlock -> Unit
@@ -202,14 +233,6 @@ private fun blocksOf(
     if (live && isEmpty()) add(AssistantBlock.Working)
     failure(stopReason, errorMessage)?.let { add(AssistantBlock.Failure(it)) }
 }
-
-private fun runningCall(name: String, detail: String?, slot: KeyDocs.LiveTool?) =
-    AssistantBlock.RunningCall(
-        name = slot?.name ?: name,
-        detail = detail,
-        status = slot?.status ?: "running",
-        targetConversationId = slot?.let { toolConversationId(it.name, it.details) }
-    )
 
 /** These host tools publish the exact destination in their details, not their displayed output. */
 private fun toolConversationId(name: String, details: JsonElement?): Long? {
@@ -227,13 +250,27 @@ private fun failure(stopReason: String?, errorMessage: String?): String? = when 
 }
 
 /** What a tool call is known by: the argument naming it, and whether its result has landed. */
-private class Calls(
+private data class Calls(
     val details: Map<String, String?>,
     val answered: Set<String>,
-    val live: Map<String, KeyDocs.LiveTool>
-)
+    val live: Map<String, AssistantBlock.RunningCall> = emptyMap()
+) {
+    // A live slot can change an already committed call, but its output is never displayed.
+    fun withSlots(tools: List<KeyDocs.LiveTool>): Calls {
+        if (tools.isEmpty()) return this
+        val slots = tools.associate { tool ->
+            tool.callId to AssistantBlock.RunningCall(
+                tool.name,
+                detail = null,
+                status = tool.status,
+                targetConversationId = toolConversationId(tool.name, tool.details)
+            )
+        }
+        return copy(live = slots)
+    }
+}
 
-private fun callIndex(entries: Collection<EntryRecord>, tools: List<KeyDocs.LiveTool>): Calls {
+private fun callIndex(entries: Collection<EntryRecord>): Calls {
     val details = mutableMapOf<String, String?>()
     val answered = mutableSetOf<String>()
     for (message in entries.flatMap { it.model.orEmpty() }) {
@@ -247,7 +284,7 @@ private fun callIndex(entries: Collection<EntryRecord>, tools: List<KeyDocs.Live
             else -> Unit
         }
     }
-    return Calls(details, answered, tools.associateBy { it.callId })
+    return Calls(details, answered)
 }
 
 /** Use known label fields only; argument order and unrelated values don't name the call. */

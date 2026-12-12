@@ -128,6 +128,7 @@ internal fun TranscriptScreen(
             contextTokens = frame?.contextTokens ?: 0,
             streaming = streaming,
             ringCount = ringCount,
+            inRing = onAcknowledge != null,
             pathClickLabel = if (fresh != null) {
                 R.string.change_directory
             } else {
@@ -434,6 +435,7 @@ private fun TranscriptFooter(
     contextTokens: Long,
     streaming: Boolean,
     ringCount: Int?,
+    inRing: Boolean,
     @StringRes pathClickLabel: Int,
     onPathClick: (() -> Unit)?,
     onAgentClick: (() -> Unit)?
@@ -478,7 +480,10 @@ private fun TranscriptFooter(
             )
             if (ringCount != null) {
                 Text(
-                    text = stringResource(R.string.ring_count, ringCount),
+                    text = stringResource(
+                        if (inRing) R.string.in_ring_total else R.string.ring_count,
+                        ringCount
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

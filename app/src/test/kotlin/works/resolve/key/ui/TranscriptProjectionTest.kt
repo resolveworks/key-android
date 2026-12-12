@@ -8,9 +8,10 @@ import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import works.resolve.key.net.ConversationRecord
 import works.resolve.key.net.ConversationView
 import works.resolve.key.net.EntryPage
@@ -213,19 +214,14 @@ class TranscriptProjectionTest {
             entries,
             mapOf(
                 "pi.live" to buildJsonObject {
-                    put(
-                        "tools",
-                        buildJsonArray {
-                            add(
-                                buildJsonObject {
-                                    put("callId", "call_1")
-                                    put("name", "delegate")
-                                    put("status", "running")
-                                    details?.let { put("details", it) }
-                                }
-                            )
+                    putJsonArray("tools") {
+                        addJsonObject {
+                            put("callId", "call_1")
+                            put("name", "delegate")
+                            put("status", "running")
+                            details?.let { put("details", it) }
                         }
-                    )
+                    }
                 }
             )
         )
@@ -372,9 +368,20 @@ class TranscriptProjectionTest {
 
     @Test
     fun `the live partial stays separate from settled rows and a silent one still draws`() {
+        val partial = KeyJson.parseToJsonElement(
+            """
+            {"generation": {"message": {
+              "role": "assistant",
+              "content": [
+                {"type": "thinking", "thinking": "still going"},
+                {"type": "text", "text": "partial answer"}
+              ]
+            }}}
+            """.trimIndent()
+        )
         val rows = projectTranscript(
             entries = listOf(user(1, "fix the login bug")),
-            docs = mapOf("pi.live" to liveDoc("partial answer"))
+            docs = mapOf("pi.live" to partial)
         )
 
         assertEquals(listOf(TranscriptRow.User("1:0", "fix the login bug")), rows.settled)
@@ -388,9 +395,12 @@ class TranscriptProjectionTest {
         )
 
         // A silent generation is drawn as working, but the placeholder isn't reply text.
+        val silent = KeyJson.parseToJsonElement(
+            """{"generation": {"message": {"role": "assistant", "content": []}}}"""
+        )
         val working = projectTranscript(
             entries = emptyList(),
-            docs = mapOf("pi.live" to liveDoc(text = "", thinking = null))
+            docs = mapOf("pi.live" to silent)
         ).live.single() as TranscriptRow.Assistant
         assertEquals(listOf(AssistantBlock.Working), working.blocks)
         assertEquals("", working.copyText)
@@ -525,40 +535,4 @@ class TranscriptProjectionTest {
         val view = view(entries, docs)
         return TranscriptProjector(TranscriptHistory().merge(view)).project(KeyDocs.live(view))
     }
-
-    private fun liveDoc(text: String, thinking: String? = "still going"): JsonElement =
-        buildJsonObject {
-            put(
-                "generation",
-                buildJsonObject {
-                    put(
-                        "message",
-                        buildJsonObject {
-                            put("role", "assistant")
-                            put(
-                                "content",
-                                buildJsonArray {
-                                    if (thinking != null) {
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "thinking")
-                                                put("thinking", thinking)
-                                            }
-                                        )
-                                    }
-                                    if (text.isNotEmpty()) {
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "text")
-                                                put("text", text)
-                                            }
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    )
-                }
-            )
-        }
 }

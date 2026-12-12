@@ -9,8 +9,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import works.resolve.key.snapshot
 import works.resolve.key.ui.AssistantBlock
+import works.resolve.key.ui.TranscriptHistory
+import works.resolve.key.ui.TranscriptProjector
 import works.resolve.key.ui.TranscriptRow
-import works.resolve.key.ui.projectTranscript
 
 class TranscriptReplicaTest {
 
@@ -29,22 +30,22 @@ class TranscriptReplicaTest {
     fun `captured live call and draft are replaced by their settled entries`() {
         val replica = TranscriptReplica()
         val rows = captures.getValue("tool-live-settlement").map { event ->
-            projectTranscript(replica.read(event.event, event.data))
+            val view = replica.read(event.event, event.data).view
+            TranscriptProjector(TranscriptHistory().merge(view)).project(KeyDocs.live(view))
         }
         // The next event adds tool output, which does not change the transcript rows.
-        assertEquals(rows[1], rows[2])
-        val progress = rows[2].flatMap { (it as? TranscriptRow.Assistant)?.blocks.orEmpty() }
-            .filterIsInstance<AssistantBlock.RunningCall>().single()
+        assertEquals(rows[1].settled, rows[2].settled)
+        assertTrue(rows[1].live.isEmpty())
+        assertTrue(rows[2].live.isEmpty())
+        val progress = rows[2].settled.filterIsInstance<TranscriptRow.Assistant>()
+            .flatMap { it.blocks }.filterIsInstance<AssistantBlock.RunningCall>().single()
         assertEquals("fixture_tool", progress.name)
         assertEquals("running", progress.status)
-        assertEquals(1, rows[4].filterIsInstance<TranscriptRow.ToolResult>().size)
-        assertTrue(
-            rows[6].filterIsInstance<TranscriptRow.Assistant>().single {
-                it.live
-            }.blocks.isNotEmpty()
-        )
-        assertTrue(rows[7].filterIsInstance<TranscriptRow.Assistant>().none { it.live })
-        assertEquals(1, rows[7].count { it.key == "13:0" })
+        assertEquals(1, rows[4].settled.filterIsInstance<TranscriptRow.ToolResult>().size)
+        val draft = rows[6].live.single() as TranscriptRow.Assistant
+        assertEquals("It's clean.\nNo edits needed.", draft.copyText)
+        assertTrue(rows[7].live.isEmpty())
+        assertEquals(1, rows[7].settled.count { it.key == "13:0" })
     }
 
     @Test

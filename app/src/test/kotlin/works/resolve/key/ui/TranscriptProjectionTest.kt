@@ -15,10 +15,8 @@ import works.resolve.key.net.ConversationRecord
 import works.resolve.key.net.ConversationView
 import works.resolve.key.net.EntryPage
 import works.resolve.key.net.EntryRecord
-import works.resolve.key.net.Frame
 import works.resolve.key.net.KeyDocs
 import works.resolve.key.net.KeyJson
-import works.resolve.key.net.Stats
 import works.resolve.key.net.WireContent
 import works.resolve.key.net.WireMessage
 
@@ -27,73 +25,35 @@ class TranscriptProjectionTest {
     @Test
     fun `the human's words become one bubble without changing the text`() {
         val message = "    echo hello\n**keep Markdown literal**\n"
-        val rows = projectTranscript(frame(listOf(user(1, message))))
+        val rows = projectTranscript(listOf(user(1, message))).settled
 
         assertEquals(listOf(TranscriptRow.User("1:0", message)), rows)
     }
 
     @Test
-    fun `an assistant message keeps its thinking, its words, and the call still running`() {
-        val rows = projectTranscript(
-            frame(
-                listOf(
-                    assistant(
-                        2,
-                        thinking("Where does login live?"),
-                        text("Let me look at the routes."),
-                        call("call_1", "read", "src/routes/login.ts")
-                    )
-                )
-            )
-        )
-
-        assertEquals(
-            listOf(
-                TranscriptRow.Assistant(
-                    key = "2:0",
-                    blocks = listOf(
-                        AssistantBlock.Thinking("Where does login live?"),
-                        AssistantBlock.Text("Let me look at the routes."),
-                        AssistantBlock.RunningCall("read", "src/routes/login.ts")
-                    )
-                )
-            ),
-            rows
-        )
-    }
-
-    @Test
     fun `consecutive thinking parts share one block but stay in transcript order`() {
         val row = projectTranscript(
-            frame(
-                listOf(
-                    assistant(
-                        1,
-                        thinking("## First"),
-                        thinking("A **detail**."),
-                        text("A reply."),
-                        thinking("A follow-up.")
-                    )
+            listOf(
+                assistant(
+                    1,
+                    thinking("## First"),
+                    thinking("A **detail**."),
+                    text("A reply."),
+                    thinking("A follow-up."),
+                    call("call_1", "read", "src/routes/login.ts")
                 )
             )
-        ).single() as TranscriptRow.Assistant
+        ).settled.single() as TranscriptRow.Assistant
 
         assertEquals(
             listOf(
                 AssistantBlock.Thinking("## First\n\nA **detail**."),
                 AssistantBlock.Text("A reply."),
-                AssistantBlock.Thinking("A follow-up.")
+                AssistantBlock.Thinking("A follow-up."),
+                AssistantBlock.RunningCall("read", "src/routes/login.ts")
             ),
             row.blocks
         )
-    }
-
-    @Test
-    fun `assistant text keeps indentation for Markdown code blocks`() {
-        val code = "    echo hello"
-        val row = projectTranscript(frame(listOf(assistant(1, text(code))))).single()
-
-        assertEquals(TranscriptRow.Assistant("1:0", listOf(AssistantBlock.Text(code))), row)
     }
 
     @Test
@@ -101,61 +61,19 @@ class TranscriptProjectionTest {
         val first = "**First**"
         val last = "    echo hello\n    echo world"
         val row = projectTranscript(
-            frame(
-                listOf(
-                    assistant(
-                        1,
-                        thinking("not part of the reply"),
-                        text(first),
-                        call("call_1", "shell", "/project"),
-                        text(last),
-                        stopReason = "length"
-                    )
+            listOf(
+                assistant(
+                    1,
+                    thinking("not part of the reply"),
+                    text(first),
+                    call("call_1", "shell", "/project"),
+                    text(last),
+                    stopReason = "length"
                 )
             )
-        ).single() as TranscriptRow.Assistant
+        ).settled.single() as TranscriptRow.Assistant
 
         assertEquals("$first\n$last", row.copyText)
-    }
-
-    @Test
-    fun `a completed tool shows the call detail instead of its output`() {
-        val rows = projectTranscript(
-            frame(
-                listOf(
-                    assistant(
-                        2,
-                        text("Looking."),
-                        call("call_1", "read", "src/routes/login.ts")
-                    ),
-                    result(3, "call_1", "read", "src/routes/login.ts: 120 lines")
-                )
-            )
-        )
-
-        assertEquals(
-            listOf(
-                TranscriptRow.Assistant("2:0", listOf(AssistantBlock.Text("Looking."))),
-                TranscriptRow.ToolResult(
-                    key = "3:0",
-                    name = "read",
-                    detail = "src/routes/login.ts",
-                    isError = false
-                )
-            ),
-            rows
-        )
-    }
-
-    @Test
-    fun `a failed tool shows that it failed even if the call is outside the window`() {
-        val rows = projectTranscript(
-            frame(listOf(result(3, "call_2", "shell", "command failed", isError = true)))
-        )
-
-        val result = rows.single() as TranscriptRow.ToolResult
-        assertTrue(result.isError)
-        assertNull(result.detail)
     }
 
     @Test
@@ -182,7 +100,7 @@ class TranscriptProjectionTest {
                 TranscriptRow.ToolResult("4:0", "delegate", null, isError = true, 72L),
                 TranscriptRow.ToolResult("5:0", "start_conversation", null, isError = false, 81L)
             ),
-            projectTranscript(frame(entries))
+            projectTranscript(entries).settled
         )
     }
 
@@ -208,7 +126,7 @@ class TranscriptProjectionTest {
                 )
             }
 
-        val rows = projectTranscript(frame(entries)).filterIsInstance<TranscriptRow.ToolResult>()
+        val rows = projectTranscript(entries).settled.filterIsInstance<TranscriptRow.ToolResult>()
         assertEquals(entries.size, rows.size)
         assertTrue(rows.all { it.targetConversationId == null })
     }
@@ -216,13 +134,11 @@ class TranscriptProjectionTest {
     @Test
     fun `a completed delegate shows the role before the assignment description`() {
         val rows = projectTranscript(
-            frame(
-                listOf(
-                    assistant(2, delegateCall(description = "Fix reconnects", role = "worker")),
-                    result(3, "call_1", "delegate", "Worker reconnects finished.")
-                )
+            listOf(
+                assistant(2, delegateCall(description = "Fix reconnects", role = "worker")),
+                result(3, "call_1", "delegate", "Worker reconnects finished.")
             )
-        )
+        ).settled
 
         assertEquals(
             listOf(
@@ -272,7 +188,7 @@ class TranscriptProjectionTest {
                 buildJsonObject { put("description", "Review reconnects") }
             )
         )
-        val row = projectTranscript(frame(listOf(assistant(2, *calls.toTypedArray())))).single()
+        val row = projectTranscript(listOf(assistant(2, *calls.toTypedArray()))).settled.single()
 
         assertEquals(
             TranscriptRow.Assistant(
@@ -294,44 +210,46 @@ class TranscriptProjectionTest {
     fun `a live delegate links only after its matching slot reports a conversation`() {
         val entries = listOf(assistant(2, delegateCall()))
         fun project(entries: List<EntryRecord>, details: JsonElement? = null) = projectTranscript(
-            frame(
-                entries,
-                mapOf(
-                    "pi.live" to buildJsonObject {
-                        put(
-                            "tools",
-                            buildJsonArray {
-                                add(
-                                    buildJsonObject {
-                                        put("callId", "call_1")
-                                        put("name", "delegate")
-                                        put("status", "running")
-                                        details?.let { put("details", it) }
-                                    }
-                                )
-                            }
-                        )
-                    }
-                )
+            entries,
+            mapOf(
+                "pi.live" to buildJsonObject {
+                    put(
+                        "tools",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("callId", "call_1")
+                                    put("name", "delegate")
+                                    put("status", "running")
+                                    details?.let { put("details", it) }
+                                }
+                            )
+                        }
+                    )
+                }
             )
-        ).single() as TranscriptRow.Assistant
+        )
 
         val running = AssistantBlock.RunningCall("delegate", "researcher: Investigate reconnects")
         val details = target(JsonPrimitive(72))
-        assertEquals(listOf(running), project(entries).blocks)
+        val initial = project(entries)
+        assertEquals(listOf(TranscriptRow.Assistant("2:0", listOf(running))), initial.settled)
+        assertTrue(initial.live.isEmpty())
+        val linked = running.copy(targetConversationId = 72)
+        val anchored = project(entries, details)
+        assertEquals(listOf(TranscriptRow.Assistant("2:0", listOf(linked))), anchored.settled)
+        assertTrue(anchored.live.isEmpty())
+        val unanchored = project(emptyList(), details)
+        assertTrue(unanchored.settled.isEmpty())
         assertEquals(
-            listOf(running.copy(targetConversationId = 72)),
-            project(entries, details).blocks
-        )
-        assertEquals(
-            listOf(running.copy(detail = null, targetConversationId = 72)),
-            project(emptyList(), details).blocks
+            listOf(TranscriptRow.Assistant("live-tools", listOf(linked.copy(detail = null)))),
+            unanchored.live
         )
     }
 
     @Test
     fun `generation changes reuse the settled list and replace only the live tail`() {
-        val history = TranscriptHistory().merge(frame(listOf(user(1, "question"))).view)
+        val history = TranscriptHistory().merge(view(listOf(user(1, "question"))))
         val projector = TranscriptProjector(history)
         fun partial(value: String) = projector.project(
             KeyDocs.LiveDoc(KeyDocs.LiveGeneration(KeyDocs.PartialAssistant(listOf(text(value)))))
@@ -350,7 +268,7 @@ class TranscriptProjectionTest {
 
     @Test
     fun `settled calls ignore output but follow the live slot's link and status`() {
-        val view = frame(listOf(assistant(2, delegateCall()))).view
+        val view = view(listOf(assistant(2, delegateCall())))
         val projector = TranscriptProjector(TranscriptHistory().merge(view))
         val slot = KeyDocs.LiveTool("call_1", "delegate", "running", output = "line one")
         fun project(tool: KeyDocs.LiveTool) =
@@ -391,18 +309,25 @@ class TranscriptProjectionTest {
 
     @Test
     fun `a result replaces the running call even while its live slot remains`() {
-        val call = assistant(2, call("call_1", "read", "file.txt"))
+        val call = assistant(2, text("Looking."), call("call_1", "read", "file.txt"))
         val result = result(3, "call_1", "read", "contents")
         val live = KeyDocs.LiveDoc(tools = listOf(KeyDocs.LiveTool("call_1", "read", "running")))
-        val history = TranscriptHistory().merge(frame(listOf(call)).view)
+        val history = TranscriptHistory().merge(view(listOf(call)))
         val running = TranscriptProjector(history).project(live)
-        assertTrue(running.settled.single() is TranscriptRow.Assistant)
+        val reply = AssistantBlock.Text("Looking.")
+        assertEquals(
+            listOf(reply, AssistantBlock.RunningCall("read", "file.txt")),
+            (running.settled.single() as TranscriptRow.Assistant).blocks
+        )
         assertTrue(running.live.isEmpty())
 
-        val updated = history.merge(frame(listOf(call, result)).view)
+        val updated = history.merge(view(listOf(call, result)))
         val finished = TranscriptProjector(updated).project(live)
         assertEquals(
-            listOf(TranscriptRow.ToolResult("3:0", "read", "file.txt", false)),
+            listOf(
+                TranscriptRow.Assistant("2:0", listOf(reply)),
+                TranscriptRow.ToolResult("3:0", "read", "file.txt", false)
+            ),
             finished.settled
         )
         assertTrue(finished.live.isEmpty())
@@ -410,7 +335,7 @@ class TranscriptProjectionTest {
 
     @Test
     fun `filling a gap restores the label on a result without reviving the call`() {
-        val view = frame(listOf(result(3, "call_1", "read", "contents"))).view.copy(before = 2L)
+        val view = view(listOf(result(3, "call_1", "read", "contents"))).copy(before = 2L)
         val history = TranscriptHistory().merge(view)
         val before = TranscriptProjector(history).project(null)
         val result = TranscriptRow.ToolResult("3:0", "read", null, false)
@@ -425,18 +350,16 @@ class TranscriptProjectionTest {
     @Test
     fun `a reset and a compaction are notes, not turns`() {
         val rows = projectTranscript(
-            frame(
-                listOf(
-                    EntryRecord(4, 3, "pi.reset"),
-                    EntryRecord(
-                        5,
-                        3,
-                        "pi.compaction",
-                        listOf(WireMessage.User(JsonPrimitive("so far")))
-                    )
+            listOf(
+                EntryRecord(4, 3, "pi.reset"),
+                EntryRecord(
+                    5,
+                    3,
+                    "pi.compaction",
+                    listOf(WireMessage.User(JsonPrimitive("so far")))
                 )
             )
-        )
+        ).settled
 
         assertEquals(
             listOf(
@@ -448,17 +371,14 @@ class TranscriptProjectionTest {
     }
 
     @Test
-    fun `the live partial is appended after the settled rows and a silent one still draws`() {
+    fun `the live partial stays separate from settled rows and a silent one still draws`() {
         val rows = projectTranscript(
-            frame(
-                entries = listOf(user(1, "fix the login bug")),
-                docs = mapOf("pi.live" to liveDoc("partial answer"))
-            )
+            entries = listOf(user(1, "fix the login bug")),
+            docs = mapOf("pi.live" to liveDoc("partial answer"))
         )
 
-        assertEquals(2, rows.size)
-        val live = rows[1] as TranscriptRow.Assistant
-        assertTrue(live.live)
+        assertEquals(listOf(TranscriptRow.User("1:0", "fix the login bug")), rows.settled)
+        val live = rows.live.single() as TranscriptRow.Assistant
         assertEquals(
             listOf(
                 AssistantBlock.Thinking("still going"),
@@ -467,15 +387,11 @@ class TranscriptProjectionTest {
             live.blocks
         )
 
-        assertEquals("partial answer", live.copyText)
-
         // A silent generation is drawn as working, but the placeholder isn't reply text.
         val working = projectTranscript(
-            frame(
-                entries = emptyList(),
-                docs = mapOf("pi.live" to liveDoc(text = "", thinking = null))
-            )
-        ).single() as TranscriptRow.Assistant
+            entries = emptyList(),
+            docs = mapOf("pi.live" to liveDoc(text = "", thinking = null))
+        ).live.single() as TranscriptRow.Assistant
         assertEquals(listOf(AssistantBlock.Working), working.blocks)
         assertEquals("", working.copyText)
     }
@@ -483,19 +399,17 @@ class TranscriptProjectionTest {
     @Test
     fun `stop reasons that are not answers read as failures`() {
         val rows = projectTranscript(
-            frame(
-                listOf(
-                    assistant(
-                        1,
-                        text("half a"),
-                        stopReason = "error",
-                        errorMessage = "overloaded"
-                    ),
-                    assistant(2, text("half b"), stopReason = "aborted"),
-                    assistant(3, text("half c"), stopReason = "length")
-                )
+            listOf(
+                assistant(
+                    1,
+                    text("half a"),
+                    stopReason = "error",
+                    errorMessage = "overloaded"
+                ),
+                assistant(2, text("half b"), stopReason = "aborted"),
+                assistant(3, text("half c"), stopReason = "length")
             )
-        )
+        ).settled
 
         assertEquals(
             listOf(
@@ -517,20 +431,18 @@ class TranscriptProjectionTest {
     @Test
     fun `entries with nothing to draw are skipped`() {
         val rows = projectTranscript(
-            frame(
-                listOf(
-                    EntryRecord(
-                        1,
-                        3,
-                        "pi.system",
-                        listOf(WireMessage.System(JsonPrimitive("prompt")))
-                    ),
-                    user(2, "   "),
-                    assistant(3),
-                    EntryRecord(4, 3, "application.note")
-                )
+            listOf(
+                EntryRecord(
+                    1,
+                    3,
+                    "pi.system",
+                    listOf(WireMessage.System(JsonPrimitive("prompt")))
+                ),
+                user(2, "   "),
+                assistant(3),
+                EntryRecord(4, 3, "application.note")
             )
-        )
+        ).settled
 
         assertEquals(emptyList<TranscriptRow>(), rows)
     }
@@ -565,7 +477,6 @@ class TranscriptProjectionTest {
         callId: String,
         name: String,
         output: String,
-        isError: Boolean = false,
         details: JsonElement? = null
     ): EntryRecord = EntryRecord(
         id,
@@ -576,8 +487,7 @@ class TranscriptProjectionTest {
                 toolCallId = callId,
                 toolName = name,
                 content = JsonPrimitive(output),
-                details = details,
-                isError = isError
+                details = details
             )
         )
     )
@@ -605,11 +515,16 @@ class TranscriptProjectionTest {
         }
     )
 
-    private fun frame(
+    private fun view(entries: List<EntryRecord>, docs: Map<String, JsonElement> = emptyMap()) =
+        ConversationView(ConversationRecord(3), entries, docs)
+
+    private fun projectTranscript(
         entries: List<EntryRecord>,
         docs: Map<String, JsonElement> = emptyMap()
-    ): Frame =
-        Frame(ConversationView(ConversationRecord(3), entries, docs), Stats(contextWindow = 0), 0)
+    ): TranscriptRows {
+        val view = view(entries, docs)
+        return TranscriptProjector(TranscriptHistory().merge(view)).project(KeyDocs.live(view))
+    }
 
     private fun liveDoc(text: String, thinking: String? = "still going"): JsonElement =
         buildJsonObject {

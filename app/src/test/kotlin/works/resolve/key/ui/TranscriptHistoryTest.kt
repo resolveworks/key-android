@@ -9,8 +9,6 @@ import works.resolve.key.net.ConversationRecord
 import works.resolve.key.net.ConversationView
 import works.resolve.key.net.EntryPage
 import works.resolve.key.net.EntryRecord
-import works.resolve.key.net.Frame
-import works.resolve.key.net.Stats
 
 class TranscriptHistoryTest {
 
@@ -30,7 +28,13 @@ class TranscriptHistoryTest {
         val live = view(95, 98, before = 81)
         val opened = TranscriptHistory().merge(oldWindow).merge(live)
         assertEquals(listOf(0L..22L, 43L..81L), opened.gaps)
-        assertEquals(listOf(0L..22L, 43L..81L), gapRows(live, opened))
+        val rows = TranscriptProjector(opened).project(null).settled
+        assertEquals(
+            opened.gaps,
+            rows.filterIsInstance<TranscriptRow.HistoryGap>().map {
+                it.bounds
+            }
+        )
 
         val next = buildJsonObject { put("opaque", true) }
         val partlyFilled = opened.mergePage(43L..81L, EntryPage(listOf(entry(81), entry(60)), next))
@@ -60,8 +64,4 @@ class TranscriptHistoryTest {
 
     private fun view(vararg ids: Long, before: Long? = null) =
         ConversationView(ConversationRecord(1), ids.map(::entry), emptyMap(), before)
-
-    private fun gapRows(view: ConversationView, history: TranscriptHistory): List<LongRange> =
-        projectTranscript(Frame(view, Stats(contextWindow = 0), 0), history)
-            .filterIsInstance<TranscriptRow.HistoryGap>().map { it.bounds }
 }

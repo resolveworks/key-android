@@ -5,7 +5,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import works.resolve.key.net.EntryRecord
-import works.resolve.key.net.Frame
 import works.resolve.key.net.KeyDocs
 import works.resolve.key.net.WireContent
 import works.resolve.key.net.WireMessage
@@ -21,12 +20,8 @@ sealed interface TranscriptRow {
     data class User(override val key: String, val text: String) : TranscriptRow
 
     /** One assistant message: its thinking, its words, its unfinished calls, its failure. */
-    data class Assistant(
-        override val key: String,
-        val blocks: List<AssistantBlock>,
-        /** The answer still being written, drawn as the live tail. */
-        val live: Boolean = false
-    ) : TranscriptRow {
+    data class Assistant(override val key: String, val blocks: List<AssistantBlock>) :
+        TranscriptRow {
         /** Copy the reply's Markdown source, not reasoning, tool lines, or UI status text. */
         internal val copyText: String
             get() = blocks.filterIsInstance<AssistantBlock.Text>().joinToString("\n") { it.text }
@@ -76,12 +71,9 @@ sealed interface AssistantBlock {
 internal class TranscriptRows(val settled: List<TranscriptRow>, val live: List<TranscriptRow>)
 
 /** One history revision. A result or a gap fill can change the rendering of earlier entries. */
-internal class TranscriptProjector(
-    private val entries: Collection<EntryRecord>,
-    private val gaps: List<LongRange>
-) {
-    constructor(history: TranscriptHistory) : this(history.entries.values, history.gaps)
-
+internal class TranscriptProjector(history: TranscriptHistory) {
+    private val entries = history.entries.values
+    private val gaps = history.gaps
     private val index = callIndex(entries)
     private var cached: Settled? = null
 
@@ -107,19 +99,11 @@ internal class TranscriptProjector(
     }
 }
 
-/** One-shot projection in transcript order, without retaining a projector between frames. */
-fun projectTranscript(frame: Frame, history: TranscriptHistory? = null): List<TranscriptRow> {
-    val projector =
-        TranscriptProjector(history?.entries?.values ?: frame.view.entries, history?.gaps.orEmpty())
-    val rows = projector.project(KeyDocs.live(frame.view))
-    return rows.settled + rows.live
-}
-
 private fun liveRows(draft: KeyDocs.PartialAssistant?, calls: Calls): List<TranscriptRow> =
     buildList {
         if (draft != null) {
             val blocks = blocksOf(draft.content, null, draft.errorMessage, calls, live = true)
-            add(TranscriptRow.Assistant(LIVE_KEY, blocks, live = true))
+            add(TranscriptRow.Assistant(LIVE_KEY, blocks))
         }
         if (calls.live.isEmpty()) return@buildList
         // The slot can outlive the window that contained its assistant message.
@@ -129,7 +113,7 @@ private fun liveRows(draft: KeyDocs.PartialAssistant?, calls: Calls): List<Trans
             it !in calls.details && it !in calls.answered && it !in draftCalls
         }
         if (unanchored.isNotEmpty()) {
-            add(TranscriptRow.Assistant("live-tools", unanchored.values.toList(), live = true))
+            add(TranscriptRow.Assistant("live-tools", unanchored.values.toList()))
         }
     }
 

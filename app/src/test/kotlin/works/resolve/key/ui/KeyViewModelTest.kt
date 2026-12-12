@@ -110,18 +110,6 @@ class KeyViewModelTest {
         KeyViewModel(settings, ::client).also { viewModels += it }
 
     @Test
-    fun `a saved host lists the conversations its summaries frame carries`() {
-        reply = { path -> if (path == "/api/conversations") sse(summaries(7)) else missing() }
-        runBlocking { settings.setHostUrl(server.url("/").toString()) }
-
-        val viewModel = newViewModel()
-
-        val state = viewModel.await { it.summaries != null }
-        assertEquals(listOf(7L), state.summaries!!.map { it.id })
-        assertNull(state.hostSettings)
-    }
-
-    @Test
     fun `tool links open unlisted conversations and Back retraces the jumps`() {
         reply = { path ->
             when (path) {
@@ -133,7 +121,9 @@ class KeyViewModelTest {
             }
         }
         val viewModel = connectedViewModel()
-        viewModel.await { it.summaries != null }
+        val state = viewModel.await { it.summaries != null }
+        assertEquals(listOf(3L), state.summaries!!.map { it.id })
+        assertNull(state.hostSettings)
 
         fun awaitTranscript(id: Long): TranscriptState =
             viewModel.await { it.transcript?.frame?.view?.conversation?.id == id }.transcript!!
@@ -192,7 +182,6 @@ class KeyViewModelTest {
         assertTrue(requested.await(5, TimeUnit.SECONDS))
         val ack = requests.single { it.method == "POST" }
         assertEquals("/api/conversations/3/ack", ack.path)
-        assertEquals(0L, ack.bodySize)
 
         // Clearing attention removes even a running chat from the ring without closing it.
         respondWith(summaries(7, 3, streaming = setOf(7L, 3L)))

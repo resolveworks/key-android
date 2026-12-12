@@ -21,13 +21,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -63,9 +65,12 @@ class KeyViewModelTest {
     private val viewModels = CopyOnWriteArrayList<KeyViewModel>()
     private lateinit var settings: SettingsRepository
 
-    /** One response per request, chosen by the test through [reply]. */
+    /** SSE reconnects pick up the latest list without replacing the other routes. */
     @Volatile
-    private var reply: (String) -> MockResponse = { MockResponse().setResponseCode(404) }
+    private var summaryFrame = summaries(3)
+
+    @Volatile
+    private var reply: (String) -> MockResponse = { missing() }
 
     @Volatile
     private var createReply: () -> MockResponse = { missing() }
@@ -76,12 +81,11 @@ class KeyViewModelTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 requests += request
-                return if (request.isCreateConversation) {
-                    createReply()
-                } else {
-                    reply(
-                        request.path.orEmpty()
-                    )
+                val path = request.path.orEmpty()
+                return when {
+                    request.isCreateConversation -> createReply()
+                    request.method == "GET" && path == "/api/conversations" -> sse(summaryFrame)
+                    else -> reply(path)
                 }
             }
         }
@@ -106,14 +110,15 @@ class KeyViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun newViewModel(): KeyViewModel =
-        KeyViewModel(settings, ::client).also { viewModels += it }
+    private fun newViewModel(listener: EventListener = EventListener.NONE): KeyViewModel =
+        KeyViewModel(settings) { url ->
+            KeyClient(url, OkHttpClient.Builder().eventListener(listener).build())
+        }.also { viewModels += it }
 
     @Test
     fun `tool links open unlisted conversations and Back retraces the jumps`() {
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3))
                 "/api/conversations/3" -> transcriptSse(snapshot())
                 "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
                 "/api/conversations/9" -> transcriptSse(snapshot(conversationId = 9))
@@ -147,25 +152,21 @@ class KeyViewModelTest {
     @Test
     fun `only an explicit acknowledgment posts and summaries update the ring`() {
         val requested = CountDownLatch(1)
-        fun respondWith(frame: String) {
-            reply = { path ->
-                when (path) {
-                    "/api/conversations" -> sse(frame)
+        summaryFrame = summaries(7, 3, streaming = setOf(7L, 3L), attention = setOf(3L))
+        reply = { path ->
+            when (path) {
+                "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
 
-                    "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
+                "/api/conversations/3" -> transcriptSse(snapshot())
 
-                    "/api/conversations/3" -> transcriptSse(snapshot())
-
-                    "/api/conversations/3/ack" -> {
-                        requested.countDown()
-                        MockResponse().setResponseCode(202)
-                    }
-
-                    else -> missing()
+                "/api/conversations/3/ack" -> {
+                    requested.countDown()
+                    MockResponse().setResponseCode(202)
                 }
+
+                else -> missing()
             }
         }
-        respondWith(summaries(7, 3, streaming = setOf(7L, 3L), attention = setOf(3L)))
         val viewModel = connectedViewModel()
         viewModel.await { it.ringCount == 1 }
         viewModel.open(7)
@@ -184,7 +185,7 @@ class KeyViewModelTest {
         assertEquals("/api/conversations/3/ack", ack.path)
 
         // Clearing attention removes even a running chat from the ring without closing it.
-        respondWith(summaries(7, 3, streaming = setOf(7L, 3L)))
+        summaryFrame = summaries(7, 3, streaming = setOf(7L, 3L))
         val running = viewModel.await { it.ringCount == 0 }
         assertNull(running.acknowledgeableConversationId)
         assertTrue(running.streaming(3))
@@ -195,10 +196,9 @@ class KeyViewModelTest {
 
     @Test
     fun `a refused acknowledgment leaves the action available and is not replayed`() {
+        summaryFrame = summaries(3, attention = setOf(3L))
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3, attention = setOf(3L)))
-
                 "/api/conversations/3" -> transcriptSse(snapshot())
 
                 "/api/conversations/3/ack" -> MockResponse().setResponseCode(
@@ -223,26 +223,14 @@ class KeyViewModelTest {
 
     @Test
     fun `cycling wraps in host list order using only attention`() {
+        reply = { path ->
+            path.substringAfterLast('/').toLongOrNull()?.let { id ->
+                transcriptSse(snapshot(conversationId = id))
+            } ?: missing()
+        }
         fun respondWith(vararg attention: Long) {
-            reply = { path ->
-                when (path) {
-                    "/api/conversations" -> sse(
-                        summaries(
-                            7,
-                            9,
-                            3,
-                            5,
-                            8,
-                            streaming = setOf(7L, 9L),
-                            attention = attention.toSet()
-                        )
-                    )
-
-                    else -> path.substringAfterLast('/').toLongOrNull()?.let { id ->
-                        transcriptSse(snapshot(conversationId = id))
-                    } ?: missing()
-                }
-            }
+            summaryFrame =
+                summaries(7, 9, 3, 5, 8, streaming = setOf(7L, 9L), attention = attention.toSet())
         }
         respondWith(9, 3, 8)
         val viewModel = connectedViewModel()
@@ -269,9 +257,9 @@ class KeyViewModelTest {
 
     @Test
     fun `cycling skips new chat composers without discarding drafts`() {
+        summaryFrame = summaries(7, 3, attention = setOf(7L, 3L))
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(7, 3, attention = setOf(7L, 3L)))
                 "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
                 "/api/conversations/3" -> transcriptSse(snapshot())
                 else -> missing()
@@ -303,13 +291,7 @@ class KeyViewModelTest {
 
     @Test
     fun `cycling does not navigate while settings or the directory picker are open`() {
-        reply = { path ->
-            if (path == "/api/conversations") {
-                sse(summaries(3, attention = setOf(3L)))
-            } else {
-                missing()
-            }
-        }
+        summaryFrame = summaries(3, attention = setOf(3L))
         val viewModel = connectedViewModel()
         viewModel.await { it.ringCount == 1 }
         viewModel.openSettings()
@@ -326,13 +308,7 @@ class KeyViewModelTest {
 
     @Test
     fun `an empty ring stays empty even with an unsent draft`() {
-        reply = { path ->
-            if (path == "/api/conversations") {
-                sse(summaries(7, streaming = setOf(7L)))
-            } else {
-                missing()
-            }
-        }
+        summaryFrame = summaries(7, streaming = setOf(7L))
         val viewModel = connectedViewModel()
         viewModel.await { it.ringCount == 0 }
         viewModel.newConversation()
@@ -363,11 +339,10 @@ class KeyViewModelTest {
 
     @Test
     fun `the transcript keeps the stats a later frame omits and follows the context`() {
+        summaryFrame = summaries(7)
         reply = { path ->
-            when {
-                path == "/api/conversations" -> sse(summaries(7))
-
-                path == "/api/conversations/3" -> transcriptSse(
+            when (path) {
+                "/api/conversations/3" -> transcriptSse(
                     snapshot(contextTokens = 12000),
                     "delta" to """{"ops":[],"contextTokens":420}"""
                 )
@@ -375,9 +350,7 @@ class KeyViewModelTest {
                 else -> missing()
             }
         }
-        runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = newViewModel()
-        viewModel.await { it.summaries != null }
+        val viewModel = connectedViewModel()
 
         viewModel.open(3)
 
@@ -390,8 +363,6 @@ class KeyViewModelTest {
         val entry = userEntry(15, "earlier")
         reply = { path ->
             when {
-                path == "/api/conversations" -> sse(summaries(3))
-
                 path == "/api/conversations/3" -> transcriptSse(
                     snapshot(userEntry(20, "now"), before = 15)
                 )
@@ -402,9 +373,7 @@ class KeyViewModelTest {
                 else -> missing()
             }
         }
-        runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = newViewModel()
-        viewModel.await { it.summaries != null }
+        val viewModel = connectedViewModel()
         viewModel.open(3)
         val open = viewModel.await { it.transcript?.frame != null }.transcript!!
         assertEquals(listOf(0L..15L), open.history.gaps)
@@ -426,40 +395,34 @@ class KeyViewModelTest {
 
     @Test
     fun `a page from a closed transcript cannot update a new watch of the same ID`() {
-        val requested = CountDownLatch(1)
+        val page = PendingResponse("/api/conversations/3/entries")
         val reopened = AtomicBoolean()
         reply = { path ->
             when {
-                path == "/api/conversations" -> sse(summaries(3))
-
                 path == "/api/conversations/3" -> if (reopened.get()) {
                     transcriptSse(snapshot(userEntry(40, "reopened"), before = 30))
                 } else {
                     transcriptSse(snapshot(userEntry(20, "opening"), before = 15))
                 }
 
-                path.startsWith("/api/conversations/3/entries?") -> {
-                    requested.countDown()
+                path.startsWith("${page.path}?") -> page.hold(
                     MockResponse().setBody("""{"items":[${userEntry(15, "abandoned page")}]}""")
-                        .setBodyDelay(500, TimeUnit.MILLISECONDS)
-                }
+                )
 
                 else -> missing()
             }
         }
-        runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = newViewModel()
-        viewModel.await { it.summaries != null }
+        val viewModel = connectedViewModel(page)
         viewModel.open(3)
         val first = viewModel.await { it.transcript?.frame?.view?.before == 15L }.transcript!!
         viewModel.loadHistory(first.history.gaps.single())
-        assertTrue(requested.await(5, TimeUnit.SECONDS))
-
-        viewModel.close()
-        reopened.set(true)
-        viewModel.open(3)
-        viewModel.await { it.transcript?.frame?.view?.before == 30L }
-        runBlocking { delay(600) }
+        page.whilePending {
+            viewModel.close()
+            reopened.set(true)
+            viewModel.open(3)
+            viewModel.await { it.transcript?.frame?.view?.before == 30L }
+            page.awaitCancellation()
+        }
 
         val latest = viewModel.uiState.value.transcript!!
         assertEquals(listOf(40L), latest.history.entries.keys.toList())
@@ -469,17 +432,19 @@ class KeyViewModelTest {
 
     @Test
     fun `a message the host refuses leaves the draft typed`() {
+        summaryFrame = summaries(7)
         reply = { path ->
-            when {
-                path == "/api/conversations" -> sse(summaries(7))
-                path == "/api/conversations/3" -> transcriptSse(snapshot())
-                else -> MockResponse().setResponseCode(500).setBody("no conversation model")
+            when (path) {
+                "/api/conversations/3" -> transcriptSse(snapshot())
+
+                "/api/conversations/3/messages" -> MockResponse().setResponseCode(
+                    500
+                ).setBody("no conversation model")
+
+                else -> missing()
             }
         }
-        runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        val viewModel = newViewModel()
-        // The watch starts under the saved host: opening before it is known opens nothing.
-        viewModel.await { it.summaries != null }
+        val viewModel = connectedViewModel()
         viewModel.open(3)
         viewModel.await { it.transcript?.frame != null }
 
@@ -494,36 +459,17 @@ class KeyViewModelTest {
 
     @Test
     fun `dequeue restores only the host's withdrawn messages above the latest draft`() {
-        val requested = CountDownLatch(1)
-        val respond = CountDownLatch(1)
-        reply = { path ->
-            when (path) {
-                "/api/conversations" -> sse(summaries(3))
-
-                "/api/conversations/3" -> transcriptWithQueue()
-
-                "/api/conversations/3/dequeue" -> {
-                    requested.countDown()
-                    respond.await(5, TimeUnit.SECONDS)
-                    MockResponse().setBody("""{"messages":["second","third"]}""")
-                }
-
-                else -> missing()
-            }
+        val dequeue = PendingResponse("/api/conversations/3/dequeue")
+        val viewModel = openQueuedConversation {
+            dequeue.hold(MockResponse().setBody("""{"messages":["second","third"]}"""))
         }
-        val viewModel = connectedViewModel()
-        viewModel.open(3)
-        viewModel.await { it.transcript?.hasQueuedMessages() == true }
         viewModel.editDraft("draft")
         viewModel.dequeue()
-        try {
-            assertTrue(requested.await(5, TimeUnit.SECONDS))
+        dequeue.whilePending {
             assertTrue(viewModel.uiState.value.transcript?.transferringDraft == true)
             viewModel.editDraft("draft with more typing")
             viewModel.send()
             viewModel.dequeue()
-        } finally {
-            respond.countDown()
         }
 
         val restored = viewModel.await { it.transcript?.transferringDraft == false }
@@ -539,17 +485,9 @@ class KeyViewModelTest {
 
     @Test
     fun `an empty dequeue does not copy stale previews into the draft`() {
-        reply = { path ->
-            when (path) {
-                "/api/conversations" -> sse(summaries(3))
-                "/api/conversations/3" -> transcriptWithQueue()
-                "/api/conversations/3/dequeue" -> MockResponse().setBody("""{"messages":[]}""")
-                else -> missing()
-            }
+        val viewModel = openQueuedConversation {
+            MockResponse().setBody("""{"messages":[]}""")
         }
-        val viewModel = connectedViewModel()
-        viewModel.open(3)
-        viewModel.await { it.transcript?.hasQueuedMessages() == true }
         viewModel.editDraft("keep this")
         viewModel.dequeue()
 
@@ -561,21 +499,9 @@ class KeyViewModelTest {
 
     @Test
     fun `a rejected dequeue leaves the draft and previews alone`() {
-        reply = { path ->
-            when (path) {
-                "/api/conversations" -> sse(summaries(3))
-
-                "/api/conversations/3" -> transcriptWithQueue()
-
-                "/api/conversations/3/dequeue" ->
-                    MockResponse().setResponseCode(500).setBody("cannot withdraw messages")
-
-                else -> missing()
-            }
+        val viewModel = openQueuedConversation {
+            MockResponse().setResponseCode(500).setBody("cannot withdraw messages")
         }
-        val viewModel = connectedViewModel()
-        viewModel.open(3)
-        viewModel.await { it.transcript?.hasQueuedMessages() == true }
         viewModel.editDraft("keep this")
         viewModel.dequeue()
 
@@ -595,8 +521,6 @@ class KeyViewModelTest {
         val publishThinking = AtomicBoolean()
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3))
-
                 "/api/conversations/3" -> transcriptSse(
                     *buildList {
                         add(snapshot(model = current, thinkingLevel = "high"))
@@ -683,8 +607,6 @@ class KeyViewModelTest {
         val next = KeyDocs.AgentModel("faux", "plain")
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3))
-
                 "/api/conversations/3" -> transcriptSse(snapshot(model = current))
 
                 "/api/conversations/3/models" -> MockResponse().setBody("""{"role":"root"}""")
@@ -717,11 +639,10 @@ class KeyViewModelTest {
     @Test
     fun `a shortlist read cannot reopen the picker after switching conversations`() {
         val current = KeyDocs.AgentModel("faux", "flash")
-        val requested = CountDownLatch(1)
+        val shortlist = PendingResponse("/api/models")
+        summaryFrame = summaries(3, 7)
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3, 7))
-
                 "/api/conversations/3" -> transcriptSse(snapshot(model = current))
 
                 "/api/conversations/7" -> transcriptSse(
@@ -730,23 +651,20 @@ class KeyViewModelTest {
 
                 "/api/conversations/3/models" -> MockResponse().setBody("""{"role":"root"}""")
 
-                "/api/models" -> {
-                    requested.countDown()
-                    modelCatalog().setBodyDelay(500, TimeUnit.MILLISECONDS)
-                }
+                shortlist.path -> shortlist.hold(modelCatalog())
 
                 else -> missing()
             }
         }
-        val viewModel = connectedViewModel()
+        val viewModel = connectedViewModel(shortlist)
         viewModel.open(3)
         viewModel.await { it.transcript?.agent?.model == current }
         viewModel.openAgentPicker()
-        assertTrue(requested.await(5, TimeUnit.SECONDS))
-
-        viewModel.open(7)
-        viewModel.await { it.transcript?.frame?.view?.conversation?.id == 7L }
-        runBlocking { delay(600) }
+        shortlist.whilePending {
+            viewModel.open(7)
+            viewModel.await { it.transcript?.frame?.view?.conversation?.id == 7L }
+            shortlist.awaitCancellation()
+        }
         assertNull(viewModel.uiState.value.agentPicker)
     }
 
@@ -758,8 +676,6 @@ class KeyViewModelTest {
         createReply = ::createdConversation
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3))
-
                 "/api/models" -> modelCatalog()
 
                 "/api/conversations/42" -> transcriptSse(
@@ -817,6 +733,7 @@ class KeyViewModelTest {
     @Test
     fun `browsing filters just host folders and only Send creates a conversation`() {
         createReply = ::createdConversation
+        summaryFrame = summaries(7)
         reply = { path ->
             when (path) {
                 "/api/complete" -> MockResponse().setBody(
@@ -840,8 +757,6 @@ class KeyViewModelTest {
                 )
 
                 "/api/conversations/42" -> transcriptSse(snapshot(conversationId = 42))
-
-                "/api/conversations" -> sse(summaries(7))
 
                 else -> missing()
             }
@@ -901,7 +816,6 @@ class KeyViewModelTest {
         val cwd = "/tmp/current project"
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(3))
                 "/api/conversations/3" -> transcriptSse(snapshot(branch = "main", cwd = cwd))
                 "/api/conversations/42" -> transcriptSse(snapshot(conversationId = 42, cwd = cwd))
                 else -> missing()
@@ -937,13 +851,12 @@ class KeyViewModelTest {
 
     @Test
     fun `back retraces browsed folders and restores the picker behind an unsent composer`() {
+        summaryFrame = summaries(7)
         reply = { path ->
             when (path) {
                 "/api/complete" -> MockResponse().setBody(
                     """{"items":[{"value":"key/","label":"key/"}]}"""
                 )
-
-                "/api/conversations" -> sse(summaries(7))
 
                 else -> missing()
             }
@@ -1048,9 +961,9 @@ class KeyViewModelTest {
     @Test
     fun `a rejected first send lets the draft and its agent choice move together`() {
         createReply = { MockResponse().setResponseCode(500).setBody("not a directory") }
+        summaryFrame = summaries(7)
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(7))
                 "/api/models" -> modelCatalog()
                 else -> missing()
             }
@@ -1083,29 +996,27 @@ class KeyViewModelTest {
 
     @Test
     fun `a slow completion cannot replace another folder and is restarted on back`() {
-        val firstRequested = CountDownLatch(1)
+        val completion = PendingResponse("/api/complete")
         val first = AtomicBoolean(true)
+        summaryFrame = summaries(7)
         reply = { path ->
             when {
-                path == "/api/complete" && first.getAndSet(false) -> {
-                    firstRequested.countDown()
-                    MockResponse().setBody("""{"items":[{"value":"old/","label":"old/"}]}""")
-                        .setBodyDelay(500, TimeUnit.MILLISECONDS)
-                }
+                path != completion.path -> missing()
 
-                path == "/api/complete" -> MockResponse().setBody(
-                    """{"items":[{"value":"new/","label":"new/"}]}"""
+                first.getAndSet(false) -> completion.hold(
+                    MockResponse().setBody("""{"items":[{"value":"old/","label":"old/"}]}""")
                 )
 
-                else -> sse(summaries(7))
+                else -> MockResponse().setBody("""{"items":[{"value":"new/","label":"new/"}]}""")
             }
         }
-        val viewModel = connectedViewModel()
+        val viewModel = connectedViewModel(completion)
         viewModel.newConversation()
-        assertTrue(firstRequested.await(5, TimeUnit.SECONDS))
-        viewModel.browseDirectory("~")
-        viewModel.await { it.directoryPicker?.loading == false }
-        runBlocking { delay(600) }
+        completion.whilePending {
+            viewModel.browseDirectory("~")
+            viewModel.await { it.directoryPicker?.loading == false }
+            completion.awaitCancellation()
+        }
         assertEquals(
             listOf(HostFolder("new", "~/new")),
             viewModel.uiState.value.directoryPicker?.folders
@@ -1158,18 +1069,12 @@ class KeyViewModelTest {
 
     @Test
     fun `typing after a send survives closing and reopening the conversation mid-request`() {
-        val requested = CountDownLatch(1)
+        val send = PendingResponse("/api/conversations/7/messages")
+        summaryFrame = summaries(7)
         reply = { path ->
             when (path) {
-                "/api/conversations" -> sse(summaries(7))
-
                 "/api/conversations/7" -> transcriptSse(snapshot(conversationId = 7))
-
-                "/api/conversations/7/messages" -> {
-                    requested.countDown()
-                    MockResponse().setResponseCode(202).setHeadersDelay(500, TimeUnit.MILLISECONDS)
-                }
-
+                send.path -> send.hold(MockResponse().setResponseCode(202))
                 else -> missing()
             }
         }
@@ -1177,16 +1082,51 @@ class KeyViewModelTest {
         viewModel.open(7)
         viewModel.editDraft("sent words")
         viewModel.send()
-        assertTrue(requested.await(5, TimeUnit.SECONDS))
-        viewModel.close()
-        viewModel.open(7)
-        assertTrue(viewModel.uiState.value.transcript?.transferringDraft == true)
-        viewModel.editDraft("new draft")
-        viewModel.send()
+        send.whilePending {
+            viewModel.close()
+            viewModel.open(7)
+            assertTrue(viewModel.uiState.value.transcript?.transferringDraft == true)
+            viewModel.editDraft("new draft")
+            viewModel.send()
+        }
 
         val finished = viewModel.await { it.transcript?.transferringDraft == false }
+        assertNull(finished.banner)
         assertEquals("new draft", finished.transcript?.draft)
         assertEquals(1, requests.count { it.path == "/api/conversations/7/messages" })
+    }
+
+    /** Hold a real server reply across navigation or typing. Timeouts only guard against hangs. */
+    private class PendingResponse(val path: String) : EventListener() {
+        private val requested = CountDownLatch(1)
+        private val release = CountDownLatch(1)
+        private val cancelled = CountDownLatch(1)
+
+        fun hold(response: MockResponse): MockResponse {
+            requested.countDown()
+            check(release.await(30, TimeUnit.SECONDS)) { "Timed out holding $path" }
+            return response
+        }
+
+        fun whilePending(block: () -> Unit) {
+            try {
+                assertTrue(requested.await(5, TimeUnit.SECONDS), "No request for $path")
+                block()
+            } finally {
+                release.countDown()
+            }
+        }
+
+        override fun canceled(call: Call) {
+            if (call.request().url.encodedPath == path) cancelled.countDown()
+        }
+
+        fun awaitCancellation() {
+            assertTrue(
+                cancelled.await(5, TimeUnit.SECONDS),
+                "Obsolete request not cancelled: $path"
+            )
+        }
     }
 
     private fun modelCatalog(): MockResponse = MockResponse().setBody(
@@ -1210,6 +1150,20 @@ class KeyViewModelTest {
         """.trimIndent()
     )
 
+    private fun openQueuedConversation(dequeueReply: () -> MockResponse): KeyViewModel {
+        reply = { path ->
+            when (path) {
+                "/api/conversations/3" -> transcriptWithQueue()
+                "/api/conversations/3/dequeue" -> dequeueReply()
+                else -> missing()
+            }
+        }
+        return connectedViewModel().also { viewModel ->
+            viewModel.open(3)
+            viewModel.await { it.transcript?.hasQueuedMessages() == true }
+        }
+    }
+
     private fun transcriptWithQueue(): MockResponse = transcriptSse(
         snapshot(),
         "delta" to """{"ops":[["s",["docs","pi.inbox"],{"items":[
@@ -1222,9 +1176,9 @@ class KeyViewModelTest {
     private fun TranscriptState.hasQueuedMessages(): Boolean =
         frame?.view?.let(KeyDocs::queuedMessages).orEmpty().isNotEmpty()
 
-    private fun connectedViewModel(): KeyViewModel {
+    private fun connectedViewModel(listener: EventListener = EventListener.NONE): KeyViewModel {
         runBlocking { settings.setHostUrl(server.url("/").toString()) }
-        return newViewModel().also { it.await { state -> state.hostUrl != null } }
+        return newViewModel(listener).also { it.await { state -> state.hostUrl != null } }
     }
 
     /** Wait for the state an intent should produce, and fail at the timeout when it never comes. */
@@ -1236,8 +1190,6 @@ class KeyViewModelTest {
             throw AssertionError("state: ${uiState.value}", timeout)
         }
     }
-
-    private fun client(baseUrl: String): KeyClient = KeyClient(baseUrl)
 
     private val RecordedRequest.isCreateConversation: Boolean
         get() = method == "POST" && path == "/api/conversations"

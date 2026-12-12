@@ -6,9 +6,11 @@ import kotlin.test.assertEquals
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
@@ -74,17 +76,12 @@ internal fun userEntry(id: Long, text: String, conversationId: Long = 3): JsonOb
         put("id", id)
         put("conversationId", conversationId)
         put("kind", "pi.user")
-        put(
-            "model",
-            buildJsonArray {
-                add(
-                    buildJsonObject {
-                        put("role", "user")
-                        put("content", text)
-                    }
-                )
+        putJsonArray("model") {
+            addJsonObject {
+                put("role", "user")
+                put("content", text)
             }
-        )
+        }
     }
 
 internal fun snapshot(
@@ -97,43 +94,28 @@ internal fun snapshot(
     model: KeyDocs.AgentModel? = null,
     thinkingLevel: String? = null
 ): Pair<String, String> = "snapshot" to buildJsonObject {
-    put(
-        "view",
-        buildJsonObject {
-            put("conversation", buildJsonObject { put("id", conversationId) })
-            put("entries", JsonArray(entries.toList()))
-            put(
-                "docs",
-                buildJsonObject {
-                    if (cwd != null || model != null || thinkingLevel != null) {
-                        put(
-                            "pi.agent",
-                            buildJsonObject {
-                                cwd?.let { put("cwd", it) }
-                                thinkingLevel?.let { put("thinkingLevel", it) }
-                                model?.let {
-                                    put(
-                                        "model",
-                                        buildJsonObject {
-                                            put("provider", it.provider)
-                                            put("modelId", it.modelId)
-                                        }
-                                    )
-                                }
-                            }
-                        )
+    putJsonObject("view") {
+        putJsonObject("conversation") { put("id", conversationId) }
+        put("entries", JsonArray(entries.toList()))
+        putJsonObject("docs") {
+            if (cwd != null || model != null || thinkingLevel != null) {
+                putJsonObject("pi.agent") {
+                    cwd?.let { put("cwd", it) }
+                    thinkingLevel?.let { put("thinkingLevel", it) }
+                    if (model != null) {
+                        putJsonObject("model") {
+                            put("provider", model.provider)
+                            put("modelId", model.modelId)
+                        }
                     }
                 }
-            )
-            before?.let { put("before", it) }
+            }
         }
-    )
-    put(
-        "stats",
-        buildJsonObject {
-            put("contextWindow", 100000)
-            branch?.let { put("branch", it) }
-        }
-    )
+        before?.let { put("before", it) }
+    }
+    putJsonObject("stats") {
+        put("contextWindow", 100000)
+        branch?.let { put("branch", it) }
+    }
     put("contextTokens", contextTokens)
 }.toString()

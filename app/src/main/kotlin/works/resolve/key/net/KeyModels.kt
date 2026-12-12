@@ -7,11 +7,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.double
 
 /**
  * The one decoder every frame goes through. A transcript carries far more than this UI reads —
@@ -239,16 +237,6 @@ fun contentText(content: JsonElement): String = when (content) {
     else -> ""
 }
 
-/** A conversation's spend, summed from pi.usage: the counts the footer shows, plus total cost. */
-data class UsageTotals(
-    val input: Long,
-    val output: Long,
-    val cacheRead: Long,
-    val cacheWrite: Long,
-    val totalTokens: Long,
-    val costTotal: Double
-)
-
 /** Accessors for the built-in docs a view carries: the pieces of pi state the UI reads. */
 object KeyDocs {
 
@@ -313,48 +301,9 @@ object KeyDocs {
     /** The live doc, when the conversation is running one. */
     fun live(view: ConversationView): LiveDoc? =
         view.docs["pi.live"]?.let { KeyJson.decodeFromJsonElement<LiveDoc>(it) }
-
-    /**
-     * The conversation's spend: every model's and tool's usage summed, as the footer's totals()
-     * does. The doc is walked as JSON — pi.usage carries more than the five counts, and a field
-     * that is missing counts as nothing.
-     */
-    fun usageTotals(view: ConversationView): UsageTotals {
-        val doc = view.docs["pi.usage"] as? JsonObject ?: return UsageTotals(0, 0, 0, 0, 0, 0.0)
-        var input = 0L
-        var output = 0L
-        var cacheRead = 0L
-        var cacheWrite = 0L
-        var totalTokens = 0L
-        var costTotal = 0.0
-        for (bucket in listOf("models", "tools")) {
-            val records = doc[bucket] as? JsonObject ?: continue
-            for (usage in records.values) {
-                val record = usage as? JsonObject ?: continue
-                input += record.count("input")
-                output += record.count("output")
-                cacheRead += record.count("cacheRead")
-                cacheWrite += record.count("cacheWrite")
-                totalTokens += record.count("totalTokens")
-                costTotal += record.costTotal()
-            }
-        }
-        return UsageTotals(input, output, cacheRead, cacheWrite, totalTokens, costTotal)
-    }
 }
 
 private fun JsonObject.stringField(key: String): String? {
     val value = this[key] as? JsonPrimitive ?: return null
     return if (value.isString) value.content else null
-}
-
-private fun JsonObject.count(field: String): Long = this[field].asNumber()?.toLong() ?: 0L
-
-private fun JsonObject.costTotal(): Double =
-    (this["cost"] as? JsonObject)?.get("total").asNumber() ?: 0.0
-
-private fun JsonElement?.asNumber(): Double? {
-    val primitive = this as? JsonPrimitive ?: return null
-    if (primitive.isString || primitive is JsonNull) return null
-    return primitive.double
 }

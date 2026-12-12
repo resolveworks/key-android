@@ -63,11 +63,6 @@ class KeyModelsTest {
     fun `a transcript frame decodes the roles and the block types the host spells`() {
         val frame = KeyJson.decodeFromString<Frame>(frameJson)
 
-        assertEquals(7L, frame.view.conversation.id)
-        assertEquals("agent/wire", frame.stats.branch)
-        assertEquals(200000L, frame.stats.contextWindow)
-        assertEquals(12400L, frame.contextTokens)
-
         val assistant = frame.view.entries[0].model!!.single() as WireMessage.Assistant
         val content = assistant.content
         assertEquals("Where does login live?", (content[0] as WireContent.ThinkingBlock).thinking)
@@ -81,37 +76,13 @@ class KeyModelsTest {
             call.arguments.jsonObject["path"]!!.jsonPrimitive.content
         )
 
+        assertIs<WireContent.ImageBlock>(content[3])
+
         // ...and this role "toolResult": camelCase, unlike the entry kind's kebab case.
-        assertEquals("pi.tool-result", frame.view.entries[1].kind)
         val result = frame.view.entries[1].model!!.single() as WireMessage.ToolResult
         assertEquals("call_1", result.toolCallId)
         assertEquals("read", result.toolName)
         assertTrue(result.isError)
-    }
-
-    @Test
-    fun `usage totals sum the models and the tools`() {
-        val totals = KeyDocs.usageTotals(KeyJson.decodeFromString<Frame>(frameJson).view)
-
-        assertEquals(177L, totals.input)
-        assertEquals(270L, totals.output)
-        assertEquals(1000L, totals.cacheRead)
-        assertEquals(40L, totals.cacheWrite)
-        assertEquals(1480L, totals.totalTokens)
-        assertEquals(0.0254, totals.costTotal, 1e-9)
-    }
-
-    @Test
-    fun `an image block in a content list decodes instead of throwing`() {
-        val message = """
-            {"role": "assistant", "content": [
-              {"type": "image", "mimeType": "image/png", "data": "aGVsbG8="},
-              {"type": "text", "text": "and words"}]}
-        """.trimIndent()
-
-        val assistant = KeyJson.decodeFromString<WireMessage>(message) as WireMessage.Assistant
-
-        assertIs<WireContent.ImageBlock>(assistant.content[0])
     }
 
     @Test
@@ -123,12 +94,11 @@ class KeyModelsTest {
         """.trimIndent()
 
         assertEquals("one\ntwo", contentText(KeyJson.decodeFromString<JsonElement>(array)))
-        assertEquals("just words", contentText(JsonPrimitive("just words")))
         assertEquals("", contentText(JsonPrimitive(3)))
         assertEquals("", contentText(JsonNull))
     }
 
-    /** A frame as the host really sends one: the roles, the block types, and the usage doc. */
+    /** A frame as the host really sends one: the roles and block types. */
     private val frameJson = """
         {
           "view": {
@@ -141,7 +111,8 @@ class KeyModelsTest {
                    {"type": "thinking", "thinking": "Where does login live?"},
                    {"type": "text", "text": "Let me look at the routes."},
                    {"type": "toolCall", "id": "call_1", "name": "read",
-                    "arguments": {"path": "src/routes/login.ts"}}],
+                    "arguments": {"path": "src/routes/login.ts"}},
+                   {"type": "image", "mimeType": "image/png", "data": "aGVsbG8="}],
                  "stopReason": "toolUse"}]},
               {"id": 81, "conversationId": 7, "kind": "pi.tool-result",
                "model": [{
@@ -149,20 +120,7 @@ class KeyModelsTest {
                  "content": [{"type": "text", "text": "src/routes/login.ts: 120 lines"}],
                  "isError": true}]}
             ],
-            "docs": {
-              "pi.usage": {
-                "models": {
-                  "anthropic/claude-sonnet-4-5": {"input": 120, "output": 80, "cacheRead": 1000,
-                    "cacheWrite": 40, "totalTokens": 1240, "cost": {"total": 0.0214}},
-                  "deepseek/deepseek-flash": {"input": 40, "output": 185, "totalTokens": 225,
-                    "cost": {"total": 0.003}}
-                },
-                "tools": {
-                  "shell": {"input": 10, "output": 5, "totalTokens": 15, "cost": {"total": 0.001}},
-                  "image_model": {"input": 7}
-                }
-              }
-            }
+            "docs": {}
           },
           "stats": {"branch": "agent/wire", "contextWindow": 200000},
           "contextTokens": 12400

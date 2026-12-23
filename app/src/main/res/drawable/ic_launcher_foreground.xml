@@ -1,15 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Monochrome "K" inside the 108dp adaptive-icon canvas; strokes stay within
-     the 66dp safe zone centred on (54, 54). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Three identical blades, 120° apart on a 30dp radius. -->
     <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M40,36L40,72 M68,36L41,54 M49,50L68,72"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeWidth="9" />
+        android:fillColor="@android:color/black"
+        android:pathData="M80.185,68.641 L43.301,68.641 L59.913,54.845 Z
+                          M28.228,69.356 L46.670,37.414 L50.312,58.698 Z
+                          M53.587,24.003 L72.029,55.945 L51.775,48.457 Z" />
 </vector>

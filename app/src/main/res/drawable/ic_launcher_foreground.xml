@@ -4,10 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Three identical blades, 120° apart on a 30dp radius. -->
-    <path
-        android:fillColor="@android:color/black"
-        android:pathData="M80.185,68.641 L43.301,68.641 L59.913,54.845 Z
-                          M28.228,69.356 L46.670,37.414 L50.312,58.698 Z
-                          M53.587,24.003 L72.029,55.945 L51.775,48.457 Z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="20"
+        android:scaleX="1.1"
+        android:scaleY="1.1">
+        <path
+            android:fillColor="@android:color/black"
+            android:pathData="M80.185,68.641 L43.301,68.641 L59.913,54.845 Z
+                              M28.228,69.356 L46.670,37.414 L50.312,58.698 Z
+                              M53.587,24.003 L72.029,55.945 L51.775,48.457 Z" />
+    </group>
 </vector>
